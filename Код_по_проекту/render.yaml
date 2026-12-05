@@ -3,9 +3,20 @@ services:
     name: lecture-ai-studio
     runtime: python
     plan: free
+    rootDir: Код_по_проекту
     buildCommand: pip install -r requirements.txt
     startCommand: python3 server.py
     healthCheckPath: /api/health
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9
+      - key: GEMINI_PRO_MODEL
+        value: gemini-3.1-pro-preview
+      - key: GEMINI_TTS_MODEL
+        value: gemini-3.8-flash-tts
+      - key: GEMINI_TTS_VOICE
+        value: Aoede
+      - key: GUEST_FREE_GENERATIONS
+        value: "5"
+      - key: USER_FREE_GENERATIONS
+        value: "5"

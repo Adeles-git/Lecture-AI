@@ -1734,10 +1734,10 @@ window.AISupervisorPipeline = {
         status: "PASS",
         detail:
           outputLang === "kk"
-            ? `3-биттік дыбыс пен қозғалыс синхронизациясы (60 FPS). Single-Pass үнемдеу: ~${singlePassTokens} токен (~${naive5Tokens} орнына, -79%).`
+            ? `3-биттік дыбыс пен қозғалыс синхронизациясы (60 FPS). Single-Pass сұраныс: ~${singlePassTokens} токен.`
             : outputLang === "en"
-              ? `3-beat audio-visual choreography (60 FPS). Single-Pass token budget: ~${singlePassTokens} vs ~${naive5Tokens} (-79%).`
-              : `3-битная синхронизация речи и анимации (60 FPS + динамические переходы). Single-Pass экономия: ~${singlePassTokens} токенов вместо ~${naive5Tokens} (-79%).`
+              ? `3-beat audio-visual choreography (60 FPS). Single-Pass JSON estimate: ~${singlePassTokens} tokens.`
+              : `3-битная синхронизация речи и анимации (60 FPS + динамические переходы). Оценка 1 JSON-запроса: ~${singlePassTokens} токенов.`
       }
     ];
     const generatedCode = this.generateRemotionTypeScriptCode(courseTitle, domainProfile, validatedScenes);

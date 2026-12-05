@@ -1,6 +1,9 @@
 # macOS & OS artifacts
 .DS_Store
 Thumbs.db
+~$*.docx
+~$*.pptx
+~$*.xlsx
 
 # Python cache & virtual environments
 __pycache__/
@@ -17,6 +20,7 @@ env/
 **/data/*.db-shm
 **/data/tts_cache/
 **/data/.write_test
+**/data/.session_secret
 
 # Environment / secrets
 .env
