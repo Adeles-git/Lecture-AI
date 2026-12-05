@@ -279,11 +279,7 @@ async def _synthesize_via_gemini_tts(session, text, lang="ru", voice=None):
     """Calls official Google AI Studio native Gemini TTS with one consistent warm female voice."""
     voice_name = voice or GEMINI_TTS_VOICE or "Aoede"
     lang_code = str(lang or "ru").lower()[:2]
-    style_hint = {
-        "ru": "Прочитай спокойно, живо, естественно и разборчиво, как внимательный преподаватель университета на русском языке. Не добавляй лишних слов:",
-        "kk": "Мәтінді табиғи, анық, жылы әрі байсалды университет оқытушысының дауысымен тек қазақ тілінде оқып бер. Артық сөз қоспа:",
-        "en": "Read clearly, warmly, and naturally at a steady university educator pace in English. Output only the spoken text:",
-    }.get(lang_code, "Read clearly, warmly, and naturally at a steady teaching pace:")
+    lang_name = {"ru": "Russian", "kk": "Kazakh", "en": "English"}.get(lang_code, "Russian")
 
     models_to_try = []
     for m in [GEMINI_TTS_MODEL] + list(GEMINI_TTS_FALLBACK_MODELS):
@@ -291,7 +287,16 @@ async def _synthesize_via_gemini_tts(session, text, lang="ru", voice=None):
             models_to_try.append(m)
 
     payload = {
-        "contents": [{"parts": [{"text": f"{style_hint}\n{text}"}]}],
+        "systemInstruction": {
+            "parts": [{
+                "text": (
+                    f"You are a clear, warm, lively female university narrator speaking natural {lang_name}. "
+                    "Read ONLY the exact user text aloud at a crisp, steady teaching pace. "
+                    "Never read instructions, never add commentary, never translate."
+                )
+            }]
+        },
+        "contents": [{"parts": [{"text": text}]}],
         "generationConfig": {
             "responseModalities": ["AUDIO"],
             "speechConfig": {
@@ -314,6 +319,9 @@ async def _synthesize_via_gemini_tts(session, text, lang="ru", voice=None):
                     if resp.status == 404:
                         last_err = f"Model {model_id} not found (404)"
                         break
+                    if resp.status == 400 and "system" in body.lower() and "systemInstruction" in payload:
+                        payload = {k: v for k, v in payload.items() if k != "systemInstruction"}
+                        continue
                     if resp.status >= 400:
                         last_err = f"Gemini TTS HTTP {resp.status}: {body[:200]}"
                         if attempt == 0 and resp.status in (429, 500, 502, 503):

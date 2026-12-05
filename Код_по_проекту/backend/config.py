@@ -94,7 +94,7 @@ GEMINI_FALLBACK_MODELS = [
     m.strip()
     for m in os.environ.get(
         "GEMINI_FALLBACK_MODELS",
-        "gemini-2.5-pro,gemini-3.8-flash,gemini-2.5-flash"
+        "gemini-4-carbon,gemini-3.8-flash,gemini-3-pro-preview,gemini-2.5-pro,gemini-2.5-flash"
     ).split(",")
     if m.strip()
 ]

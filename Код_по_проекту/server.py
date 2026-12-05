@@ -86,7 +86,7 @@ class LectureAIHandler(http.server.SimpleHTTPRequestHandler):
     def setup(self):
         super().setup()
         try:
-            self.connection.settimeout(45)
+            self.connection.settimeout(120)
         except Exception:
             pass
 
@@ -411,8 +411,9 @@ class LectureAIHandler(http.server.SimpleHTTPRequestHandler):
             try:
                 pkg = generate_study_package_sync(course_title, lecture_text, glossary_text, output_lang)
             except Exception as gen_err:
-                print(f"[Generate error] {gen_err}")
-                return self.send_json(502, {"error": f"Ошибка генерации ИИ: {gen_err}"}, cookies=cookies)
+                err_msg = str(gen_err).strip() or type(gen_err).__name__
+                print(f"[Generate error] {err_msg}")
+                return self.send_json(502, {"error": f"Ошибка генерации ИИ: {err_msg}"}, cookies=cookies)
 
             # 4. Charge quota ONLY after successful generation
             new_guest_quota = actor["ipQuota"]

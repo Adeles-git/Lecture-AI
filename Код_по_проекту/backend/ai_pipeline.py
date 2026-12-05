@@ -59,42 +59,119 @@ def _extract_json_from_text(raw_text):
         raise
 
 
-def _models_priority_list():
-    models = []
+_DISCOVERED_MODELS = None
+_DISCOVERED_AT = 0.0
+
+
+async def _discover_available_models(session):
+    """Queries live Gemini API /v1beta/models once per 10 min so we never waste time hitting 404 models."""
+    global _DISCOVERED_MODELS, _DISCOVERED_AT
+    now = time.time()
+    if _DISCOVERED_MODELS and (now - _DISCOVERED_AT) < 600:
+        return _DISCOVERED_MODELS
+    try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}&pageSize=100"
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                avail = []
+                for m in data.get("models") or []:
+                    name = str(m.get("name") or "").replace("models/", "")
+                    methods = m.get("supportedGenerationMethods") or []
+                    if name and "generateContent" in methods:
+                        avail.append(name)
+                if avail:
+                    _DISCOVERED_MODELS = avail
+                    _DISCOVERED_AT = now
+                    return avail
+    except Exception as err:
+        print(f"[Model discovery warn] {err}")
+    return None
+
+
+async def _resolve_model_candidates(session):
+    configured = []
     for m in [GEMINI_PRO_MODEL] + list(GEMINI_FALLBACK_MODELS):
-        if m and m not in models:
-            models.append(m)
-    return models
+        if m and m not in configured:
+            configured.append(m)
+
+    avail = await _discover_available_models(session)
+    if not avail:
+        return configured
+
+    avail_set = set(avail)
+    chosen = [m for m in configured if m in avail_set]
+
+    # Auto-add any live Pro / Frontier text models on this key (skip tts, image, embedding, live-only)
+    def _is_text_llm(mid):
+        low = mid.lower()
+        return (
+            "gemini" in low
+            and "tts" not in low
+            and "image" not in low
+            and "embedding" not in low
+            and "aqa" not in low
+            and "vision" not in low
+            and "audio" not in low
+            and "robotics" not in low
+        )
+
+    pro_extra = [m for m in avail if _is_text_llm(m) and ("pro" in m.lower() or "carbon" in m.lower()) and m not in chosen]
+    flash_extra = [m for m in avail if _is_text_llm(m) and "flash" in m.lower() and "lite" not in m.lower() and m not in chosen]
+    for m in pro_extra + flash_extra:
+        if m not in chosen:
+            chosen.append(m)
+    return chosen[:5] or configured
 
 
-async def _call_gemini_json(session, system_prompt, user_prompt, temperature=0.35, max_output_tokens=8192):
+def _thinking_config_for(model_id):
+    low = model_id.lower()
+    if "gemini-3" in low or "gemini-4" in low:
+        return {"thinkingLevel": "low"}
+    if "gemini-2.5" in low:
+        return {"thinkingBudget": 1024}
+    return None
+
+
+async def _call_gemini_json(session, system_prompt, user_prompt, temperature=0.35, max_output_tokens=6144):
     if not GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY is not configured")
     if aiohttp is None:
         raise RuntimeError("aiohttp is required for Gemini API calls")
 
-    body = {
-        "systemInstruction": {"parts": [{"text": system_prompt}]},
-        "contents": [{"parts": [{"text": user_prompt}]}],
-        "generationConfig": {
-            "temperature": temperature,
-            "maxOutputTokens": max_output_tokens,
-            "responseMimeType": "application/json",
-        },
-    }
+    candidates = await _resolve_model_candidates(session)
+    errors = []
 
-    last_err = None
-    for model_id in _models_priority_list():
+    for model_id in candidates:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent?key={GEMINI_API_KEY}"
+        t_cfg = _thinking_config_for(model_id)
         for attempt in range(2):
+            gen_cfg = {
+                "temperature": temperature,
+                "maxOutputTokens": max_output_tokens,
+                "responseMimeType": "application/json",
+            }
+            if t_cfg and attempt == 0:
+                gen_cfg["thinkingConfig"] = t_cfg
+
+            body = {
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "contents": [{"parts": [{"text": user_prompt}]}],
+                "generationConfig": gen_cfg,
+            }
             try:
-                async with session.post(url, json=body, timeout=aiohttp.ClientTimeout(total=75)) as resp:
+                async with session.post(url, json=body, timeout=aiohttp.ClientTimeout(total=42)) as resp:
                     raw = await resp.text()
                     if resp.status == 404:
-                        last_err = f"Model {model_id} not available (404)"
+                        errors.append(f"{model_id}: 404")
                         break
+                    if resp.status == 400 and "thinking" in raw.lower() and attempt == 0:
+                        # Retry immediately without thinkingConfig if this specific model rejects it
+                        t_cfg = None
+                        continue
                     if resp.status >= 400:
-                        last_err = f"Gemini HTTP {resp.status} ({model_id}): {raw[:260]}"
+                        msg = raw[:200].replace("\n", " ")
+                        errors.append(f"{model_id}: HTTP {resp.status} ({msg})")
                         if attempt == 0 and resp.status in (429, 500, 502, 503):
                             await asyncio.sleep(1.0)
                             continue
@@ -102,7 +179,14 @@ async def _call_gemini_json(session, system_prompt, user_prompt, temperature=0.3
                     data = json.loads(raw)
                     cand = (data.get("candidates") or [{}])[0]
                     parts = (cand.get("content") or {}).get("parts") or []
-                    text_out = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
+                    # Exclude internal thinking parts (`thought: true`) so JSON parsing stays spotless
+                    text_out = "".join(
+                        p.get("text", "")
+                        for p in parts
+                        if isinstance(p, dict) and not p.get("thought")
+                    )
+                    if not text_out.strip():
+                        text_out = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
                     parsed = _extract_json_from_text(text_out)
                     usage = data.get("usageMetadata") or {}
                     tok_in = int(usage.get("promptTokenCount") or 0)
@@ -110,10 +194,14 @@ async def _call_gemini_json(session, system_prompt, user_prompt, temperature=0.3
                     tok_tot = int(usage.get("totalTokenCount") or (tok_in + tok_out))
                     return parsed, {"input": tok_in, "output": tok_out, "total": tok_tot, "model": model_id}
             except Exception as err:
-                last_err = f"{model_id}: {err}"
+                err_txt = str(err).strip() or type(err).__name__
+                errors.append(f"{model_id}: {err_txt}")
+                if attempt == 0 and isinstance(err, (asyncio.TimeoutError, TimeoutError)):
+                    # Move straight to faster fallback model instead of waiting another 42s
+                    break
                 if attempt == 0:
-                    await asyncio.sleep(0.8)
-    raise RuntimeError(last_err or "All Gemini models failed")
+                    await asyncio.sleep(0.5)
+    raise RuntimeError(" | ".join(errors[:4]) or "All Gemini models failed")
 
 
 def _clip_word_safe(text, limit=92):
