@@ -11,12 +11,12 @@ venv/
 env/
 
 # Local SQLite database (auto-created & seeded by server.py on first run)
-data/*.db
-data/*.db-journal
-data/*.db-wal
-data/*.db-shm
-data/tts_cache/
-data/.write_test
+**/data/*.db
+**/data/*.db-journal
+**/data/*.db-wal
+**/data/*.db-shm
+**/data/tts_cache/
+**/data/.write_test
 
 # Environment / secrets
 .env
