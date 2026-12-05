@@ -61,6 +61,7 @@ def _extract_json_from_text(raw_text):
 
 _DISCOVERED_MODELS = None
 _DISCOVERED_AT = 0.0
+_QUOTA_SKIP_UNTIL = {}  # model_id -> unix ts
 
 
 async def _discover_available_models(session):
@@ -90,19 +91,9 @@ async def _discover_available_models(session):
 
 
 async def _resolve_model_candidates(session):
-    configured = []
-    for m in [GEMINI_PRO_MODEL] + list(GEMINI_FALLBACK_MODELS):
-        if m and m not in configured:
-            configured.append(m)
-
+    """Builds a balanced Pro -> Flash -> Flash-Lite chain from live models so Free Tier keys never stall."""
     avail = await _discover_available_models(session)
-    if not avail:
-        return configured
 
-    avail_set = set(avail)
-    chosen = [m for m in configured if m in avail_set]
-
-    # Auto-add any live Pro / Frontier text models on this key (skip tts, image, embedding, live-only)
     def _is_text_llm(mid):
         low = mid.lower()
         return (
@@ -114,14 +105,47 @@ async def _resolve_model_candidates(session):
             and "vision" not in low
             and "audio" not in low
             and "robotics" not in low
+            and "computer-use" not in low
+            and "deep-research" not in low
         )
 
-    pro_extra = [m for m in avail if _is_text_llm(m) and ("pro" in m.lower() or "carbon" in m.lower()) and m not in chosen]
-    flash_extra = [m for m in avail if _is_text_llm(m) and "flash" in m.lower() and "lite" not in m.lower() and m not in chosen]
-    for m in pro_extra + flash_extra:
-        if m not in chosen:
+    now = time.time()
+    chosen = []
+    if avail:
+        avail_set = set(avail)
+        text_models = [m for m in avail if _is_text_llm(m)]
+
+        # 1. Primary configured Pro model (if available)
+        if GEMINI_PRO_MODEL in avail_set:
+            chosen.append(GEMINI_PRO_MODEL)
+        # 2. Best alternative Pro model (at most 1 extra Pro so we don't burn time if Free Tier has 0 Pro quota)
+        for m in text_models:
+            if ("pro" in m.lower() or "carbon" in m.lower()) and m not in chosen:
+                chosen.append(m)
+                break
+        # 3. Best Flash models (newest first: 3.x -> 2.5 -> 2.0) — work great on Free Tier!
+        flash_models = sorted(
+            [m for m in text_models if "flash" in m.lower() and "lite" not in m.lower() and m not in chosen],
+            reverse=True,
+        )
+        for m in flash_models[:3]:
             chosen.append(m)
-    return chosen[:5] or configured
+        # 4. Flash-Lite fallback (highest Free Tier RPM/RPD!)
+        lite_models = sorted(
+            [m for m in text_models if "lite" in m.lower() and m not in chosen],
+            reverse=True,
+        )
+        for m in lite_models[:2]:
+            chosen.append(m)
+    else:
+        for m in [GEMINI_PRO_MODEL] + list(GEMINI_FALLBACK_MODELS):
+            if m and m not in chosen:
+                chosen.append(m)
+
+    # Deprioritize models that recently hit hard 429 quota limits (keep them at the end, not dropped completely)
+    fresh = [m for m in chosen if _QUOTA_SKIP_UNTIL.get(m, 0) <= now]
+    skipped = [m for m in chosen if _QUOTA_SKIP_UNTIL.get(m, 0) > now]
+    return (fresh + skipped)[:6]
 
 
 def _thinking_config_for(model_id):
@@ -160,26 +184,30 @@ async def _call_gemini_json(session, system_prompt, user_prompt, temperature=0.3
                 "generationConfig": gen_cfg,
             }
             try:
-                async with session.post(url, json=body, timeout=aiohttp.ClientTimeout(total=42)) as resp:
+                async with session.post(url, json=body, timeout=aiohttp.ClientTimeout(total=38)) as resp:
                     raw = await resp.text()
                     if resp.status == 404:
                         errors.append(f"{model_id}: 404")
                         break
                     if resp.status == 400 and "thinking" in raw.lower() and attempt == 0:
-                        # Retry immediately without thinkingConfig if this specific model rejects it
                         t_cfg = None
                         continue
+                    if resp.status == 429:
+                        msg = raw[:160].replace("\n", " ")
+                        errors.append(f"{model_id}: 429 quota")
+                        # Instantly mark as quota-limited for 3 min & jump straight to next available model!
+                        _QUOTA_SKIP_UNTIL[model_id] = time.time() + 180
+                        break
                     if resp.status >= 400:
-                        msg = raw[:200].replace("\n", " ")
+                        msg = raw[:180].replace("\n", " ")
                         errors.append(f"{model_id}: HTTP {resp.status} ({msg})")
-                        if attempt == 0 and resp.status in (429, 500, 502, 503):
-                            await asyncio.sleep(1.0)
+                        if attempt == 0 and resp.status in (500, 502, 503):
+                            await asyncio.sleep(0.8)
                             continue
                         break
                     data = json.loads(raw)
                     cand = (data.get("candidates") or [{}])[0]
                     parts = (cand.get("content") or {}).get("parts") or []
-                    # Exclude internal thinking parts (`thought: true`) so JSON parsing stays spotless
                     text_out = "".join(
                         p.get("text", "")
                         for p in parts
@@ -197,10 +225,9 @@ async def _call_gemini_json(session, system_prompt, user_prompt, temperature=0.3
                 err_txt = str(err).strip() or type(err).__name__
                 errors.append(f"{model_id}: {err_txt}")
                 if attempt == 0 and isinstance(err, (asyncio.TimeoutError, TimeoutError)):
-                    # Move straight to faster fallback model instead of waiting another 42s
                     break
                 if attempt == 0:
-                    await asyncio.sleep(0.5)
+                    await asyncio.sleep(0.4)
     raise RuntimeError(" | ".join(errors[:4]) or "All Gemini models failed")
 
 
