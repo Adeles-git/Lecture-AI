@@ -149,7 +149,7 @@ class LectureAIHandler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/health":
             return self.send_json(200, {
                 "status": "ok",
-                "version": 2,
+                "version": 3,
                 "dbEngine": "postgres" if USE_POSTGRES else "sqlite",
                 "aiConfigured": bool(GEMINI_API_KEY),
                 "proModel": GEMINI_PRO_MODEL,

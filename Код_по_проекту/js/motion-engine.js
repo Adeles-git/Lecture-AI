@@ -1,6 +1,10 @@
-// Lecture AI v2 — Editorial Motion Graphics 2D Engine (Vox / 3Blue1Brown / Apple Keynote style)
-// Palette: Deep Graphite (#141214) + Warm Burgundy (#7A1C33 / #B83353) + Warm Alabaster (#F4F3F1)
-// Audio: 100% preloaded parallel Gemini Native TTS buffers -> ZERO pauses during playback.
+// Lecture AI v3 — Light Editorial 2.5D Visual Explainer Engine
+// Inspired by Kurzgesagt, Vox, 3Blue1Brown, Promptcookies, and Yum Yum Videos
+// Designed specifically for Deaf & Hard-of-Hearing (DHH) cognitive ergonomics:
+//   • 70% Warm Daylight Paper (#FAF8F4) + 25% Noble Burgundy (#8C233D / #FBECEF) + Teal / Amber / Indigo harmony
+//   • 8 Procedural Visual Explainer Tools (NO PowerPoint text-slide boxes!)
+//   • Synchronous Caption Keyword Highlighting <-> Visual Element Illumination (eliminates split-attention)
+//   • Preloaded Single-Voice WebAudio -> 0 mid-video pauses, 0 voice switching
 
 window.LectureMotionEngine = class LectureMotionEngine {
   constructor(canvas) {
@@ -12,37 +16,40 @@ window.LectureMotionEngine = class LectureMotionEngine {
     this.scenes = [];
     this.courseTitle = "";
     this.isPlaying = false;
+    this.hasStartedOnce = false;
     this.playbackSpeed = 1.0;
     this.currentTime = 0;
     this.totalDuration = 0;
     this.lastFrameTs = null;
     this.animFrameId = null;
 
-    // Preloaded WebAudio state (100% ready before playback -> zero mid-video pauses)
+    // Preloaded WebAudio state
     this.audioCtx = null;
     this.ttsEnabled = true;
     this.activeSource = null;
     this.lastSpokenSceneIdx = -1;
     this.isExporting = false;
     this.cancelExportFlag = false;
+
+    // Accessibility settings
     this.highContrast = false;
+    this.reducedMotion = false;
+    this.subtitleScale = "m"; // 'm' (22px), 'l' (26px), 'xl' (30px)
 
     // Callbacks
     this.onTimeUpdate = null;
     this.onPlayStateChange = null;
     this.onActiveCaptionChange = null;
-
-    this.ambientDots = Array.from({ length: 24 }, (_, i) => ({
-      x: ((i * 53 + 17) % 100) / 100,
-      y: ((i * 37 + 11) % 100) / 100,
-      r: 1.3 + (i % 3) * 0.9,
-      speed: 0.004 + (i % 4) * 0.0025,
-      phase: i * 0.9,
-    }));
   }
+
+  // ---- Easing & Math Primitives ----
 
   static clamp(v, lo = 0, hi = 1) {
     return Math.max(lo, Math.min(hi, v));
+  }
+
+  static lerp(a, b, t) {
+    return a + (b - a) * t;
   }
 
   static easeOutCubic(t) {
@@ -55,7 +62,12 @@ window.LectureMotionEngine = class LectureMotionEngine {
     return 1 - Math.pow(1 - u, 5);
   }
 
-  static spring(t, stiffness = 170, damping = 20) {
+  static easeInOutCubic(t) {
+    const u = LectureMotionEngine.clamp(t);
+    return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+  }
+
+  static spring(t, stiffness = 175, damping = 22) {
     const u = LectureMotionEngine.clamp(t);
     if (u <= 0) return 0;
     if (u >= 1) return 1;
@@ -65,9 +77,19 @@ window.LectureMotionEngine = class LectureMotionEngine {
     return 1 - Math.exp(-zeta * w0 * u * 1.35) * (Math.cos(wd * u * 1.35) + (zeta / Math.sqrt(Math.max(0.02, 1 - zeta * zeta))) * Math.sin(wd * u * 1.35));
   }
 
-  static stagger(p, idx, step = 0.10, dur = 0.34) {
-    return LectureMotionEngine.easeOutCubic((p - idx * step) / dur);
+  static bezierPoint(p0, p1, p2, p3, t) {
+    const u = 1 - t;
+    const tt = t * t;
+    const uu = u * u;
+    const uuu = uu * u;
+    const ttt = tt * t;
+    return {
+      x: uuu * p0.x + 3 * uu * t * p1.x + 3 * u * tt * p2.x + ttt * p3.x,
+      y: uuu * p0.y + 3 * uu * t * p1.y + 3 * u * tt * p2.y + ttt * p3.y,
+    };
   }
+
+  // ---- Audio & Playback Lifecycle ----
 
   ensureAudioContext() {
     if (!this.audioCtx) {
@@ -81,11 +103,13 @@ window.LectureMotionEngine = class LectureMotionEngine {
   }
 
   setScenes(scenes, courseTitle = "") {
+    this.hasStartedOnce = false;
     this.pause();
     this.courseTitle = courseTitle || "";
     this.scenes = (Array.isArray(scenes) ? scenes : []).map((sc, idx) => ({
       ...sc,
       index: idx,
+      template: this._normalizeTemplateName(sc.template),
       durationSec: Math.max(6, Number(sc.durationSec) || 12),
       audioBuffer: sc.audioBuffer || null,
       beatTimings: sc.beatTimings || null,
@@ -94,6 +118,19 @@ window.LectureMotionEngine = class LectureMotionEngine {
     this.lastSpokenSceneIdx = -1;
     this.recalcTotalDuration();
     this.renderFrame(0);
+  }
+
+  _normalizeTemplateName(tpl) {
+    const map = {
+      title_thesis: "hook_spotlight",
+      step_flow: "mechanism_flow",
+      comparison_split: "versus_balance",
+      metric_chart: "dynamic_scale",
+      architecture_layers: "anatomy_cutaway",
+      summary_takeaways: "synthesis_orbit",
+    };
+    const key = String(tpl || "mechanism_flow").trim();
+    return map[key] || key;
   }
 
   async loadBatchAudio(batchResults) {
@@ -112,10 +149,10 @@ window.LectureMotionEngine = class LectureMotionEngine {
           for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
           const decoded = await ctx.decodeAudioData(bytes.buffer.slice(0));
           sc.audioBuffer = decoded;
-          sc.audioProvider = item.provider || "gemini_tts";
+          sc.audioProvider = item.provider || "edge_neural";
           sc.beatTimings = Array.isArray(item.beats) && item.beats.length ? item.beats : null;
-          // Exact audio-locked scene duration (+0.55s calm breath after speech)
-          sc.durationSec = Math.max(4.5, +(decoded.duration + 0.55).toFixed(2));
+          // Exact audio-locked duration + calm 0.6s reading breath at end of scene
+          sc.durationSec = Math.max(4.5, +(decoded.duration + 0.6).toFixed(2));
           loadedCount++;
         } catch (err) {
           console.warn("Audio decode failed for scene", idx, err);
@@ -160,6 +197,7 @@ window.LectureMotionEngine = class LectureMotionEngine {
     return this.scenes.map((sc, i) => ({
       index: i,
       title: sc.title || `Глава ${i + 1}`,
+      kicker: sc.kicker || `0${i + 1}`,
       startSec: sc.startSec || 0,
       pct: this.totalDuration > 0 ? ((sc.startSec || 0) / this.totalDuration) * 100 : 0,
     }));
@@ -182,7 +220,7 @@ window.LectureMotionEngine = class LectureMotionEngine {
     if (!sc || !sc.audioBuffer) return;
     const ctx = this.ensureAudioContext();
     if (!ctx) return;
-    const safeOffset = Math.max(0, offsetSec - 0.15);
+    const safeOffset = Math.max(0, offsetSec - 0.12);
     if (safeOffset >= sc.audioBuffer.duration - 0.08) return;
 
     const src = ctx.createBufferSource();
@@ -200,11 +238,12 @@ window.LectureMotionEngine = class LectureMotionEngine {
     if (this.currentTime >= this.totalDuration - 0.08) {
       this.currentTime = 0;
     }
+    this.hasStartedOnce = true;
     this.isPlaying = true;
     this.lastFrameTs = performance.now();
     const info = this.getSceneAtTime(this.currentTime);
     this.playSceneAudio(info.index, info.localTime);
-    if (this.onPlayStateChange) this.onPlayStateChange(true);
+    if (this.onPlayStateChange) this.onPlayStateChange(true, this.hasStartedOnce);
     this._loop();
   }
 
@@ -215,7 +254,7 @@ window.LectureMotionEngine = class LectureMotionEngine {
       cancelAnimationFrame(this.animFrameId);
       this.animFrameId = null;
     }
-    if (this.onPlayStateChange) this.onPlayStateChange(false);
+    if (this.onPlayStateChange) this.onPlayStateChange(false, this.hasStartedOnce);
   }
 
   togglePlay() {
@@ -260,6 +299,16 @@ window.LectureMotionEngine = class LectureMotionEngine {
     }
   }
 
+  setSubtitleScale(scale) {
+    this.subtitleScale = ["m", "l", "xl"].includes(scale) ? scale : "m";
+    this.renderFrame(this.currentTime);
+  }
+
+  setReducedMotion(flag) {
+    this.reducedMotion = Boolean(flag);
+    this.renderFrame(this.currentTime);
+  }
+
   _loop() {
     if (!this.isPlaying) return;
     const now = performance.now();
@@ -288,50 +337,86 @@ window.LectureMotionEngine = class LectureMotionEngine {
     this.animFrameId = requestAnimationFrame(() => this._loop());
   }
 
-  // ---- Typography & Vector Primitives ----
+  // ---- Color Palette (Light Editorial Paper + 25% Noble Burgundy + Harmonious Accents) ----
 
   _palette() {
     if (this.highContrast) {
       return {
-        bgTop: "#000000",
-        bgBot: "#09090B",
-        glow: "rgba(244, 114, 182, 0.22)",
-        grid: "rgba(255, 255, 255, 0.08)",
-        cardBg: "#111114",
-        cardBorder: "rgba(255, 255, 255, 0.28)",
-        cardAccentBg: "#3B0A1B",
-        cardAccentBorder: "#FB7185",
+        isDark: true,
+        bgTop: "#09090B",
+        bgBot: "#121216",
+        glowA: "rgba(251, 113, 133, 0.16)",
+        glowB: "rgba(45, 212, 191, 0.12)",
+        dotGrid: "rgba(255, 255, 255, 0.08)",
+        surface: "#18181C",
+        surfaceSoft: "#222228",
+        surfaceStroke: "rgba(255, 255, 255, 0.24)",
+        shadow: "rgba(0, 0, 0, 0.45)",
         ink: "#FFFFFF",
-        inkMuted: "#E4E4E7",
+        inkSecondary: "#E4E4E7",
+        inkMuted: "#A1A1AA",
         burgundy: "#FB7185",
-        burgundySoft: "rgba(251, 113, 133, 0.22)",
-        gold: "#FDE047",
-        emerald: "#34D399",
-        captionBg: "rgba(0, 0, 0, 0.92)",
+        burgundyLight: "#FDA4AF",
+        burgundySoft: "rgba(251, 113, 133, 0.18)",
+        burgundyBorder: "rgba(251, 113, 133, 0.65)",
+        teal: "#2DD4BF",
+        tealLight: "#5EEAD4",
+        tealSoft: "rgba(45, 212, 191, 0.16)",
+        amber: "#FBBF24",
+        amberMarker: "rgba(251, 191, 36, 0.34)",
+        amberSoft: "rgba(251, 191, 36, 0.18)",
+        indigo: "#818CF8",
+        indigoSoft: "rgba(129, 140, 248, 0.18)",
+        coralRisk: "#F87171",
+        coralSoft: "rgba(248, 113, 113, 0.18)",
+        captionBg: "rgba(0, 0, 0, 0.94)",
+        captionBorder: "rgba(255, 255, 255, 0.28)",
+        captionInk: "#FFFFFF",
+        captionHighlight: "#FDE047",
       };
     }
     return {
-      bgTop: "#151315",
-      bgBot: "#1E191C",
-      glow: "rgba(138, 30, 58, 0.28)",
-      grid: "rgba(244, 243, 241, 0.045)",
-      cardBg: "rgba(34, 31, 34, 0.92)",
-      cardBorder: "rgba(244, 243, 241, 0.11)",
-      cardAccentBg: "rgba(122, 28, 51, 0.28)",
-      cardAccentBorder: "rgba(196, 69, 99, 0.62)",
-      ink: "#F6F5F3",
-      inkMuted: "#B8B2B5",
-      burgundy: "#B83353",
-      burgundyDeep: "#7A1C33",
-      burgundySoft: "rgba(184, 51, 83, 0.22)",
-      gold: "#DFC394",
-      emerald: "#3EA782",
-      captionBg: "rgba(14, 12, 14, 0.88)",
+      isDark: false,
+      bgTop: "#FAF8F4",
+      bgBot: "#F1EDE6",
+      glowA: "rgba(217, 79, 112, 0.085)",
+      glowB: "rgba(15, 118, 110, 0.075)",
+      dotGrid: "rgba(28, 25, 23, 0.055)",
+      surface: "#FFFFFF",
+      surfaceSoft: "#F5F2EC",
+      surfaceStroke: "rgba(28, 25, 23, 0.11)",
+      shadow: "rgba(28, 25, 23, 0.095)",
+      ink: "#1C1917",
+      inkSecondary: "#44403C",
+      inkMuted: "#6B6560",
+      // 25% Brand DNA: lifted, warm editorial burgundy (never gloomy!)
+      burgundy: "#8C233D",
+      burgundyLight: "#D94F70",
+      burgundySoft: "#FBECEF",
+      burgundyBorder: "rgba(140, 35, 61, 0.32)",
+      // Complementary fresh daylight companions (Kurzgesagt / Vox / Yum Yum)
+      teal: "#0F766E",
+      tealLight: "#14B8A6",
+      tealSoft: "#E6F5F3",
+      amber: "#D97706",
+      amberMarker: "rgba(253, 224, 71, 0.56)",
+      amberSoft: "#FEF3C7",
+      indigo: "#3730A3",
+      indigoSoft: "#EEF2FF",
+      coralRisk: "#DC2626",
+      coralSoft: "#FEE2E2",
+      // High-contrast DHH subtitle dock
+      captionBg: "rgba(24, 22, 24, 0.94)",
+      captionBorder: "rgba(255, 255, 255, 0.14)",
+      captionInk: "#FFFFFF",
+      captionHighlight: "#FDE68A",
     };
   }
 
+  // ---- Drawing Primitives: Paper Depth, Highlighter, Leader Lines, 16 Vector Icons ----
+
   _roundRect(ctx, x, y, w, h, r = 16) {
-    const rad = Math.min(r, w / 2, h / 2);
+    const rad = Math.max(0, Math.min(r, w / 2, h / 2));
     ctx.beginPath();
     ctx.moveTo(x + rad, y);
     ctx.arcTo(x + w, y, x + w, y + h, rad);
@@ -339,6 +424,293 @@ window.LectureMotionEngine = class LectureMotionEngine {
     ctx.arcTo(x, y + h, x, y, rad);
     ctx.arcTo(x, y, x + w, y, rad);
     ctx.closePath();
+  }
+
+  _withPaperShadow(ctx, pal, elevation = 1, fn) {
+    ctx.save();
+    ctx.shadowColor = pal.shadow;
+    ctx.shadowBlur = 14 * elevation;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 5 * elevation;
+    fn();
+    ctx.restore();
+  }
+
+  _drawHighlighter(ctx, x, y, w, h, progress, color) {
+    const p = LectureMotionEngine.easeOutCubic(progress);
+    if (p <= 0.01) return;
+    ctx.save();
+    ctx.fillStyle = color;
+    this._roundRect(ctx, x - 6, y - 2, (w + 12) * p, h + 4, 7);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  _drawLeaderLine(ctx, x1, y1, mx, my, x2, y2, color, progress = 1) {
+    const p = LectureMotionEngine.easeOutCubic(progress);
+    if (p <= 0.01) return;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    // Anchor dot
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x1, y1, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Segmented trim path
+    const p1 = LectureMotionEngine.clamp(p * 2);
+    const p2 = LectureMotionEngine.clamp((p - 0.5) * 2);
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(LectureMotionEngine.lerp(x1, mx, p1), LectureMotionEngine.lerp(y1, my, p1));
+    if (p2 > 0) {
+      ctx.lineTo(LectureMotionEngine.lerp(mx, x2, p2), LectureMotionEngine.lerp(my, y2, p2));
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _drawIcon(ctx, type, cx, cy, size, color) {
+    const s = size * 0.5;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = Math.max(1.8, size * 0.085);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    switch (type) {
+      case "token": {
+        // Sliced puzzle/token blocks
+        const r = s * 0.42;
+        this._roundRect(ctx, -s * 0.9, -s * 0.55, s * 0.8, s * 1.1, r * 0.4);
+        ctx.stroke();
+        this._roundRect(ctx, s * 0.12, -s * 0.55, s * 0.8, s * 1.1, r * 0.4);
+        ctx.fill();
+        break;
+      }
+      case "brain": {
+        ctx.beginPath();
+        ctx.arc(-s * 0.28, -s * 0.1, s * 0.52, Math.PI * 0.5, Math.PI * 1.85);
+        ctx.arc(s * 0.28, -s * 0.1, s * 0.52, -Math.PI * 0.85, Math.PI * 0.5);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, -s * 0.55);
+        ctx.lineTo(0, s * 0.55);
+        ctx.moveTo(-s * 0.35, 0.08 * s);
+        ctx.lineTo(-s * 0.1, -s * 0.08);
+        ctx.moveTo(s * 0.35, 0.08 * s);
+        ctx.lineTo(s * 0.1, -s * 0.08);
+        ctx.stroke();
+        break;
+      }
+      case "network": {
+        const pts = [[0, -s * 0.72], [-s * 0.72, s * 0.55], [s * 0.72, s * 0.55]];
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        ctx.lineTo(pts[1][0], pts[1][1]);
+        ctx.lineTo(pts[2][0], pts[2][1]);
+        ctx.closePath();
+        ctx.stroke();
+        pts.forEach(([px, py]) => {
+          ctx.beginPath();
+          ctx.arc(px, py, s * 0.22, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        break;
+      }
+      case "wave": {
+        ctx.beginPath();
+        for (let i = -8; i <= 8; i++) {
+          const wx = (i / 8) * s * 0.9;
+          const wy = Math.sin((i / 8) * Math.PI * 2) * s * 0.52;
+          if (i === -8) ctx.moveTo(wx, wy);
+          else ctx.lineTo(wx, wy);
+        }
+        ctx.stroke();
+        break;
+      }
+      case "shield": {
+        ctx.beginPath();
+        ctx.moveTo(0, -s * 0.85);
+        ctx.lineTo(s * 0.72, -s * 0.52);
+        ctx.lineTo(s * 0.64, s * 0.18);
+        ctx.quadraticCurveTo(0, s * 0.92, 0, s * 0.92);
+        ctx.quadraticCurveTo(0, s * 0.92, -s * 0.64, s * 0.18);
+        ctx.lineTo(-s * 0.72, -s * 0.52);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.28, s * 0.05);
+        ctx.lineTo(-s * 0.04, s * 0.3);
+        ctx.lineTo(s * 0.34, -s * 0.18);
+        ctx.stroke();
+        break;
+      }
+      case "gear": {
+        ctx.beginPath();
+        ctx.arc(0, 0, s * 0.38, 0, Math.PI * 2);
+        ctx.stroke();
+        for (let k = 0; k < 6; k++) {
+          const a = (k / 6) * Math.PI * 2;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * s * 0.52, Math.sin(a) * s * 0.52);
+          ctx.lineTo(Math.cos(a) * s * 0.82, Math.sin(a) * s * 0.82);
+          ctx.stroke();
+        }
+        break;
+      }
+      case "chart": {
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.8, s * 0.7);
+        ctx.lineTo(s * 0.8, s * 0.7);
+        ctx.stroke();
+        ctx.fillRect(-s * 0.62, s * 0.1, s * 0.3, s * 0.55);
+        ctx.fillRect(-s * 0.15, -s * 0.25, s * 0.3, s * 0.9);
+        ctx.fillRect(s * 0.32, -s * 0.65, s * 0.3, s * 1.3);
+        break;
+      }
+      case "layers": {
+        [-0.42, 0, 0.42].forEach((off) => {
+          ctx.beginPath();
+          ctx.moveTo(0, (off - 0.25) * s);
+          ctx.lineTo(s * 0.82, off * s);
+          ctx.lineTo(0, (off + 0.25) * s);
+          ctx.lineTo(-s * 0.82, off * s);
+          ctx.closePath();
+          ctx.stroke();
+        });
+        break;
+      }
+      case "scale": {
+        ctx.beginPath();
+        ctx.moveTo(0, -s * 0.75);
+        ctx.lineTo(0, s * 0.75);
+        ctx.moveTo(-s * 0.5, s * 0.75);
+        ctx.lineTo(s * 0.5, s * 0.75);
+        ctx.moveTo(-s * 0.75, -s * 0.35);
+        ctx.lineTo(s * 0.75, -s * 0.35);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(-s * 0.68, s * 0.05, s * 0.22, 0, Math.PI);
+        ctx.arc(s * 0.68, s * 0.05, s * 0.22, 0, Math.PI);
+        ctx.stroke();
+        break;
+      }
+      case "cycle": {
+        ctx.beginPath();
+        ctx.arc(0, 0, s * 0.65, -Math.PI * 0.7, Math.PI * 0.6);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(s * 0.35, -s * 0.55);
+        ctx.lineTo(s * 0.65, -s * 0.2);
+        ctx.lineTo(s * 0.22, -s * 0.15);
+        ctx.stroke();
+        break;
+      }
+      case "target": {
+        ctx.beginPath();
+        ctx.arc(0, 0, s * 0.78, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(0, 0, s * 0.42, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(0, 0, s * 0.14, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case "doc": {
+        this._roundRect(ctx, -s * 0.6, -s * 0.78, s * 1.2, s * 1.56, s * 0.18);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.32, -s * 0.25);
+        ctx.lineTo(s * 0.32, -s * 0.25);
+        ctx.moveTo(-s * 0.32, s * 0.12);
+        ctx.lineTo(s * 0.32, s * 0.12);
+        ctx.moveTo(-s * 0.32, s * 0.45);
+        ctx.lineTo(s * 0.1, s * 0.45);
+        ctx.stroke();
+        break;
+      }
+      case "code": {
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.35, -s * 0.45);
+        ctx.lineTo(-s * 0.78, 0);
+        ctx.lineTo(-s * 0.35, s * 0.45);
+        ctx.moveTo(s * 0.35, -s * 0.45);
+        ctx.lineTo(s * 0.78, 0);
+        ctx.lineTo(s * 0.35, s * 0.45);
+        ctx.moveTo(s * 0.12, -s * 0.55);
+        ctx.lineTo(-s * 0.12, s * 0.55);
+        ctx.stroke();
+        break;
+      }
+      case "atom": {
+        ctx.beginPath();
+        ctx.arc(0, 0, s * 0.18, 0, Math.PI * 2);
+        ctx.fill();
+        [0, Math.PI / 3, -Math.PI / 3].forEach((rot) => {
+          ctx.save();
+          ctx.rotate(rot);
+          ctx.beginPath();
+          ctx.ellipse(0, 0, s * 0.85, s * 0.34, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        });
+        break;
+      }
+      case "building": {
+        this._roundRect(ctx, -s * 0.55, -s * 0.75, s * 1.1, s * 1.5, s * 0.12);
+        ctx.stroke();
+        [-0.25, 0.15].forEach((rx) => {
+          [-0.42, -0.05, 0.32].forEach((ry) => {
+            ctx.fillRect(rx * s, ry * s, s * 0.18, s * 0.18);
+          });
+        });
+        break;
+      }
+      default: {
+        // spark
+        ctx.beginPath();
+        ctx.moveTo(0, -s * 0.85);
+        ctx.quadraticCurveTo(s * 0.14, -s * 0.14, s * 0.85, 0);
+        ctx.quadraticCurveTo(s * 0.14, s * 0.14, 0, s * 0.85);
+        ctx.quadraticCurveTo(-s * 0.14, s * 0.14, -s * 0.85, 0);
+        ctx.quadraticCurveTo(-s * 0.14, -s * 0.14, 0, -s * 0.85);
+        ctx.fill();
+        break;
+      }
+    }
+    ctx.restore();
+  }
+
+  _clipLabel(ctx, text, maxW) {
+    let s = String(text || "").replace(/\s+/g, " ").trim();
+    if (!s) return "";
+    if (ctx.measureText(s).width <= maxW) return s;
+    // Strip parenthetical or bilingual "/ ..." suffix first if too long
+    if (s.includes(" / ")) {
+      const firstPart = s.split(" / ")[0].trim();
+      if (firstPart.length >= 3 && ctx.measureText(firstPart).width <= maxW) return firstPart;
+      if (firstPart.length >= 3) s = firstPart;
+    }
+    const words = s.split(" ");
+    let out = "";
+    for (const w of words) {
+      const cand = out ? `${out} ${w}` : w;
+      if (ctx.measureText(cand + "…").width <= maxW) out = cand;
+      else break;
+    }
+    if (!out) {
+      out = s;
+      while (out.length > 3 && ctx.measureText(out + "…").width > maxW) out = out.slice(0, -1);
+    }
+    return out.replace(/[.,;:\-–—«"']+$/, "").trim() + "…";
   }
 
   _wrapText(ctx, text, maxW, maxLines = 3) {
@@ -376,19 +748,20 @@ window.LectureMotionEngine = class LectureMotionEngine {
 
   _getActiveBeat(sc, localTime) {
     const beats = Array.isArray(sc.beats) && sc.beats.length ? sc.beats : [sc.narration || sc.title || ""];
+    const kws = Array.isArray(sc.highlightKeywords) ? sc.highlightKeywords : [];
     if (sc.beatTimings && sc.beatTimings.length === beats.length) {
       for (let i = 0; i < sc.beatTimings.length; i++) {
         if (localTime <= sc.beatTimings[i].end || i === sc.beatTimings.length - 1) {
           const bt = sc.beatTimings[i];
           const bp = LectureMotionEngine.clamp((localTime - bt.start) / Math.max(0.3, bt.dur));
-          return { index: i, total: beats.length, text: beats[i], progress: bp };
+          return { index: i, total: beats.length, text: beats[i], keyword: kws[i] || "", progress: bp };
         }
       }
     }
     const ratio = LectureMotionEngine.clamp(localTime / Math.max(0.5, sc.durationSec));
     const idx = Math.min(beats.length - 1, Math.floor(ratio * beats.length));
-    const localP = (ratio * beats.length) - idx;
-    return { index: idx, total: beats.length, text: beats[idx], progress: LectureMotionEngine.clamp(localP) };
+    const localP = ratio * beats.length - idx;
+    return { index: idx, total: beats.length, text: beats[idx], keyword: kws[idx] || "", progress: LectureMotionEngine.clamp(localP) };
   }
 
   // ---- Main Frame Renderer ----
@@ -401,608 +774,1629 @@ window.LectureMotionEngine = class LectureMotionEngine {
     const info = this.getSceneAtTime(t);
     const sc = info.scene;
 
-    // 1. Editorial dark graphite backdrop + subtle burgundy ambient lighting
+    // 1. Warm Daylight Paper Backdrop + Soft Ambient Studio Washes
     const bgGrad = ctx.createLinearGradient(0, 0, W, H);
     bgGrad.addColorStop(0, pal.bgTop);
     bgGrad.addColorStop(1, pal.bgBot);
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, W, H);
 
-    const radGrad = ctx.createRadialGradient(W * 0.82, H * 0.14, 20, W * 0.82, H * 0.14, W * 0.56);
-    radGrad.addColorStop(0, pal.glow);
-    radGrad.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.fillStyle = radGrad;
+    // Subtle complementary editorial studio glow (Blush top-right + Mint bottom-left)
+    const gA = ctx.createRadialGradient(W * 0.84, H * 0.16, 20, W * 0.84, H * 0.16, W * 0.45);
+    gA.addColorStop(0, pal.glowA);
+    gA.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = gA;
     ctx.fillRect(0, 0, W, H);
 
-    // Subtle architectural dot grid
-    ctx.fillStyle = pal.grid;
-    for (let gx = 48; gx < W; gx += 48) {
-      for (let gy = 48; gy < H - 110; gy += 48) {
-        ctx.fillRect(gx, gy, 2, 2);
+    const gB = ctx.createRadialGradient(W * 0.15, H * 0.72, 20, W * 0.15, H * 0.72, W * 0.42);
+    gB.addColorStop(0, pal.glowB);
+    gB.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = gB;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle paper dot-grid (safe zone only, never clutters subtitle dock)
+    ctx.fillStyle = pal.dotGrid;
+    for (let gx = 48; gx < W - 24; gx += 40) {
+      for (let gy = 68; gy < H - 140; gy += 40) {
+        ctx.fillRect(gx, gy, 1.8, 1.8);
       }
     }
-
-    // Gentle moving ambient micro-particles (keeps moving hold alive)
-    ctx.save();
-    this.ambientDots.forEach((pt) => {
-      const px = ((pt.x + t * pt.speed) % 1) * W;
-      const py = pt.y * (H - 130) + Math.sin(t * 0.8 + pt.phase) * 7;
-      ctx.beginPath();
-      ctx.arc(px, py, pt.r, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(244, 243, 241, 0.08)";
-      ctx.fill();
-    });
-    ctx.restore();
 
     if (!sc) return;
 
     const p = info.progress;
-    const fadeIn = LectureMotionEngine.easeOutCubic(info.localTime / 0.42);
-    const fadeOut = LectureMotionEngine.clamp((sc.durationSec - info.localTime) / 0.35, 0, 1);
+    const beat = this._getActiveBeat(sc, info.localTime);
+    const isLastScene = info.index === this.scenes.length - 1;
+    const fadeIn = LectureMotionEngine.easeOutCubic(info.localTime / 0.38);
+    const fadeOut = isLastScene ? 1 : LectureMotionEngine.clamp((sc.durationSec - info.localTime) / 0.3, 0, 1);
     const sceneAlpha = Math.min(fadeIn, fadeOut);
 
-    // 2. Top Editorial Header Bar
+    // 2. Top Structural Bar (Zone 1: y 0..56 — Kurzgesagt-inspired calm navigation)
     ctx.save();
-    // Thin global progress hairline at very top
-    ctx.fillStyle = "rgba(255,255,255,0.08)";
+    ctx.fillStyle = pal.isDark ? "rgba(255,255,255,0.1)" : "rgba(28,25,23,0.08)";
     ctx.fillRect(0, 0, W, 4);
-    ctx.fillStyle = pal.burgundy;
+    const progGrad = ctx.createLinearGradient(0, 0, W, 0);
+    progGrad.addColorStop(0, pal.burgundy);
+    progGrad.addColorStop(1, pal.teal);
+    ctx.fillStyle = progGrad;
     ctx.fillRect(0, 0, W * LectureMotionEngine.clamp(t / Math.max(0.1, this.totalDuration)), 4);
 
-    // Top kicker pill + scene counter
-    const kicker = String(sc.kicker || "ТЕМА").toUpperCase().slice(0, 32);
-    ctx.font = "700 13px 'JetBrains Mono', monospace";
-    const kw = ctx.measureText(kicker).width + 28;
-    this._roundRect(ctx, 56, 30, kw, 28, 14);
+    // Left chapter kicker pill
+    const kicker = String(sc.kicker || "ТЕМА").toUpperCase().slice(0, 26);
+    ctx.font = "700 12px 'JetBrains Mono', monospace";
+    const kw = ctx.measureText(kicker).width + 32;
+    this._roundRect(ctx, 48, 18, kw, 26, 13);
     ctx.fillStyle = pal.burgundySoft;
     ctx.fill();
-    ctx.strokeStyle = pal.cardAccentBorder;
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = pal.burgundyBorder;
+    ctx.lineWidth = 1.2;
     ctx.stroke();
-    ctx.fillStyle = "#F5D0D9";
+    ctx.fillStyle = pal.burgundy;
+    ctx.beginPath();
+    ctx.arc(62, 31, 3.5, 0, Math.PI * 2);
+    ctx.fill();
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText(kicker, 70, 44);
+    ctx.fillText(kicker, 72, 31);
 
-    // Scene counter right
-    ctx.font = "600 13px 'JetBrains Mono', monospace";
+    // Right scene indicator dots + counter
+    const totalSc = this.scenes.length;
+    const counterStr = `0${info.index + 1} / 0${totalSc}`;
+    ctx.font = "700 12.5px 'JetBrains Mono', monospace";
     ctx.fillStyle = pal.inkMuted;
     ctx.textAlign = "right";
-    ctx.fillText(`0${info.index + 1} / 0${this.scenes.length}`, W - 56, 44);
-    ctx.restore();
-
-    // 3. Scene Body (6 Distinct Motion Graphics Templates)
-    ctx.save();
-    ctx.globalAlpha = sceneAlpha;
-    const tpl = sc.template || "step_flow";
-    if (tpl === "title_thesis") {
-      this._renderTitleThesis(ctx, sc, p, pal);
-    } else if (tpl === "comparison_split") {
-      this._renderComparisonSplit(ctx, sc, p, pal);
-    } else if (tpl === "metric_chart") {
-      this._renderMetricChart(ctx, sc, p, pal);
-    } else if (tpl === "architecture_layers") {
-      this._renderArchitectureLayers(ctx, sc, p, pal);
-    } else if (tpl === "summary_takeaways") {
-      this._renderSummaryTakeaways(ctx, sc, p, pal);
-    } else {
-      this._renderStepFlow(ctx, sc, p, pal);
+    ctx.fillText(counterStr, W - 48, 31);
+    const dotsRight = W - 114;
+    for (let di = 0; di < totalSc; di++) {
+      const dx = dotsRight - (totalSc - 1 - di) * 16;
+      const isCur = di === info.index;
+      this._roundRect(ctx, dx - (isCur ? 9 : 3.5), 27.5, isCur ? 18 : 7, 7, 3.5);
+      ctx.fillStyle = isCur ? pal.burgundy : (di < info.index ? pal.teal : pal.surfaceStroke);
+      ctx.fill();
     }
     ctx.restore();
 
-    // 4. Crisp Editorial Subtitle Dock (Deaf/HoH optimized, large contrast)
-    const beat = this._getActiveBeat(sc, info.localTime);
+    // 3. Main Visual Explainer Stage (Zone 2: y 64..566 with gentle Camera Rig!)
+    ctx.save();
+    ctx.globalAlpha = sceneAlpha;
+    if (!this.reducedMotion) {
+      // Gentle breathing camera zoom (1.0 -> 1.026) centered on visual stage
+      const camZoom = 1 + LectureMotionEngine.easeInOutCubic(p) * 0.024;
+      ctx.translate(W / 2, 315);
+      ctx.scale(camZoom, camZoom);
+      ctx.translate(-W / 2, -315);
+    }
+
+    const tpl = sc.template || "mechanism_flow";
+    if (tpl === "hook_spotlight") {
+      this._renderHookSpotlight(ctx, sc, p, beat, pal, t);
+    } else if (tpl === "anatomy_cutaway") {
+      this._renderAnatomyCutaway(ctx, sc, p, beat, pal, t);
+    } else if (tpl === "spatial_constellation") {
+      this._renderSpatialConstellation(ctx, sc, p, beat, pal, t);
+    } else if (tpl === "versus_balance") {
+      this._renderVersusBalance(ctx, sc, p, beat, pal, t);
+    } else if (tpl === "dynamic_scale") {
+      this._renderDynamicScale(ctx, sc, p, beat, pal, t);
+    } else if (tpl === "cause_wave") {
+      this._renderCauseWave(ctx, sc, p, beat, pal, t);
+    } else if (tpl === "synthesis_orbit") {
+      this._renderSynthesisOrbit(ctx, sc, p, beat, pal, t);
+    } else {
+      this._renderMechanismFlow(ctx, sc, p, beat, pal, t);
+    }
+    ctx.restore();
+
+    // 4. Dedicated DHH Subtitle Dock (Zone 3: y 582..702)
     this._renderSubtitleDock(ctx, beat, pal);
     if (this.onActiveCaptionChange) {
       this.onActiveCaptionChange(beat);
     }
   }
 
-  _renderSceneTitle(ctx, sc, p, pal, yTop = 94) {
+  _renderStageHeading(ctx, sc, p, pal, align = "left") {
     const enter = LectureMotionEngine.easeOutQuint(p / 0.22);
+    const dy = this.reducedMotion ? 0 : (1 - enter) * 10;
     ctx.save();
     ctx.globalAlpha *= enter;
-    ctx.font = "800 34px 'Manrope', 'Inter', sans-serif";
+    ctx.font = "800 31px 'Manrope', 'Inter', sans-serif";
     ctx.fillStyle = pal.ink;
     ctx.textBaseline = "top";
-    this._drawWrapped(ctx, sc.title || "", 56, yTop + (1 - enter) * 14, this.W - 112, 42, 2, "left");
-    // Animated burgundy underline bar
+    const x = align === "center" ? this.W / 2 : 48;
+    const maxW = align === "center" ? this.W - 140 : this.W - 110;
+    this._drawWrapped(ctx, sc.title || "", x, 64 + dy, maxW, 38, 1, align);
+    // Crisp short accent bar
     ctx.fillStyle = pal.burgundy;
-    ctx.fillRect(56, yTop + 50, 76 * enter, 4);
+    const barW = 54 * enter;
+    ctx.fillRect(align === "center" ? this.W / 2 - barW / 2 : 48, 108, barW, 3.5);
     ctx.restore();
   }
 
-  // Template 1: Editorial Hero Title & Core Thesis
-  _renderTitleThesis(ctx, sc, p, pal) {
+  // =========================================================================
+  // TOOL 1: hook_spotlight (Vox Highlighter Sweep + Kurzgesagt 2.5D Orbit)
+  // =========================================================================
+  _renderHookSpotlight(ctx, sc, p, beat, pal, t) {
     const v = sc.visual || {};
     const e1 = LectureMotionEngine.easeOutQuint(p / 0.25);
-    const e2 = LectureMotionEngine.easeOutCubic((p - 0.14) / 0.28);
-    const e3 = LectureMotionEngine.easeOutCubic((p - 0.28) / 0.30);
 
-    // Expanding vertical accent bar on left
-    ctx.fillStyle = pal.burgundy;
-    ctx.fillRect(68, 128, 6, 170 * e1);
+    // Normalize orbit nodes (supports v3 orbitNodes OR v2 tags)
+    let nodes = Array.isArray(v.orbitNodes) && v.orbitNodes.length ? v.orbitNodes : [];
+    if (!nodes.length && Array.isArray(v.tags) && v.tags.length) {
+      const ic = ["token", "network", "target"];
+      nodes = v.tags.slice(0, 3).map((tg, i) => ({ label: String(tg), sub: "", icon: ic[i % 3] }));
+    }
+    if (!nodes.length) {
+      nodes = [
+        { label: "Принцип", sub: "Как устроен механизм", icon: "gear" },
+        { label: "Структура", sub: "Ключевые элементы", icon: "layers" },
+        { label: "Применение", sub: "Главное для практики", icon: "target" },
+      ];
+    }
+    nodes = nodes.slice(0, 3);
 
+    // LEFT COLUMN: Bold Editorial Headline + Animated Vox Amber Highlighter Sweep
+    const leftX = 54;
+    const leftMaxW = 610;
     ctx.save();
     ctx.globalAlpha *= e1;
-    ctx.font = "800 46px 'Manrope', 'Inter', sans-serif";
-    ctx.fillStyle = pal.ink;
-    ctx.textBaseline = "top";
-    this._drawWrapped(ctx, sc.title || this.courseTitle, 98, 124 + (1 - e1) * 18, this.W - 180, 56, 2, "left");
+    ctx.font = "800 44px 'Manrope', 'Inter', sans-serif";
+    const titleLines = this._wrapText(ctx, sc.title || this.courseTitle, leftMaxW, 3);
+    const hlPhrase = String(v.highlightPhrase || beat.keyword || "").trim().toLowerCase();
+
+    titleLines.forEach((ln, li) => {
+      const ly = 112 + li * 56 + (this.reducedMotion ? 0 : (1 - e1) * 14);
+      // Vox Highlighter Sweep on focal phrase or last key line
+      const lowLn = ln.toLowerCase();
+      if (hlPhrase && lowLn.includes(hlPhrase)) {
+        const idx = lowLn.indexOf(hlPhrase);
+        const beforeW = ctx.measureText(ln.slice(0, idx)).width;
+        const phraseW = ctx.measureText(ln.slice(idx, idx + hlPhrase.length)).width;
+        this._drawHighlighter(ctx, leftX + beforeW, ly + 8, phraseW, 38, (p - 0.14) / 0.28, pal.amberMarker);
+      } else if (li === titleLines.length - 1 && !hlPhrase) {
+        const lw = Math.min(280, ctx.measureText(ln).width);
+        this._drawHighlighter(ctx, leftX, ly + 8, lw, 38, (p - 0.14) / 0.28, pal.amberMarker);
+      }
+      ctx.fillStyle = pal.ink;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillText(ln, leftX, ly);
+    });
     ctx.restore();
 
-    // Thesis card
-    const thesis = v.thesis || (sc.beats && sc.beats[0]) || sc.narration || "";
-    ctx.save();
-    ctx.globalAlpha *= e2;
-    const cardY = 266 + (1 - e2) * 16;
-    this._roundRect(ctx, 98, cardY, this.W - 196, 134, 18);
-    ctx.fillStyle = pal.cardBg;
-    ctx.fill();
-    ctx.strokeStyle = pal.cardAccentBorder;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+    // 3 Compact Anchors beneath headline (beat-illuminated!)
+    const startY = 128 + titleLines.length * 56 + 18;
+    const accents = [pal.burgundy, pal.teal, pal.indigo];
+    const softs = [pal.burgundySoft, pal.tealSoft, pal.indigoSoft];
 
-    ctx.font = "500 22px 'Inter', sans-serif";
-    ctx.fillStyle = pal.ink;
-    ctx.textBaseline = "top";
-    this._drawWrapped(ctx, thesis, 128, cardY + 30, this.W - 256, 32, 3, "left");
-    ctx.restore();
-
-    // 3 Anchor concept tags
-    const tags = (Array.isArray(v.tags) && v.tags.length ? v.tags : ["Ключевая идея", "Структура", "Практика"]).slice(0, 4);
-    ctx.save();
-    ctx.globalAlpha *= e3;
-    let tx = 98;
-    const ty = 432 + (1 - e3) * 12;
-    ctx.font = "700 15px 'Inter', sans-serif";
-    tags.forEach((tag) => {
-      const label = String(tag).slice(0, 30);
-      const tw = ctx.measureText(label).width + 38;
-      if (tx + tw > this.W - 70) return;
-      this._roundRect(ctx, tx, ty, tw, 42, 21);
-      ctx.fillStyle = pal.cardAccentBg;
-      ctx.fill();
-      ctx.strokeStyle = pal.cardAccentBorder;
-      ctx.lineWidth = 1.2;
+    nodes.forEach((nd, i) => {
+      const e = LectureMotionEngine.spring((p - (0.14 + i * 0.1)) / 0.32);
+      const active = beat.index === i;
+      const y = startY + i * 74 + (this.reducedMotion ? 0 : (1 - e) * 14);
+      ctx.save();
+      ctx.globalAlpha *= LectureMotionEngine.clamp(e);
+      this._withPaperShadow(ctx, pal, active ? 1.35 : 0.7, () => {
+        this._roundRect(ctx, leftX, y, 560, 60, 14);
+        ctx.fillStyle = active ? pal.surface : pal.surfaceSoft;
+        ctx.fill();
+      });
+      this._roundRect(ctx, leftX, y, 560, 60, 14);
+      ctx.strokeStyle = active ? accents[i % 3] : pal.surfaceStroke;
+      ctx.lineWidth = active ? 2 : 1.2;
       ctx.stroke();
-      ctx.fillStyle = pal.gold;
+
+      // Colored vector icon circle
       ctx.beginPath();
-      ctx.arc(tx + 17, ty + 21, 4, 0, Math.PI * 2);
+      ctx.arc(leftX + 32, y + 30, 18, 0, Math.PI * 2);
+      ctx.fillStyle = softs[i % 3];
       ctx.fill();
+      this._drawIcon(ctx, nd.icon || "spark", leftX + 32, y + 30, 20, accents[i % 3]);
+
+      ctx.font = "800 18px 'Manrope', sans-serif";
       ctx.fillStyle = pal.ink;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
-      ctx.fillText(label, tx + 29, ty + 21);
-      tx += tw + 14;
-    });
-    ctx.restore();
-  }
+      ctx.fillText(this._clipLabel(ctx, nd.label || "", 472), leftX + 64, nd.sub ? y + 22 : y + 30);
 
-  // Template 2: Connected Step Flow (Animated Trim Paths + Active Glow)
-  _renderStepFlow(ctx, sc, p, pal) {
-    this._renderSceneTitle(ctx, sc, p, pal, 80);
-    const v = sc.visual || {};
-    let steps = Array.isArray(v.steps) && v.steps.length ? v.steps : [];
-    if (!steps.length) {
-      const b = Array.isArray(sc.beats) && sc.beats.length ? sc.beats : [sc.narration || sc.title];
-      steps = b.slice(0, 3).map((txt, idx) => ({ title: `Этап 0${idx + 1}`, detail: txt, badge: "" }));
-    }
-    steps = steps.slice(0, 4);
-    const n = steps.length;
-    const gap = 28;
-    const totalW = this.W - 112;
-    const cardW = (totalW - gap * (n - 1)) / n;
-    const cardH = 316;
-    const baseY = 192;
-    const activeIdx = Math.min(n - 1, Math.floor(p * n));
-
-    steps.forEach((st, i) => {
-      const e = LectureMotionEngine.spring((p - i * 0.11) / 0.34);
-      const x = 56 + i * (cardW + gap);
-      const y = baseY + (1 - e) * 26;
-      const isActive = i === activeIdx;
-
-      // Connector arrow from previous step (Trim Path effect)
-      if (i > 0) {
-        const lineP = LectureMotionEngine.easeOutCubic((p - (i * 0.11 + 0.04)) / 0.18);
-        const ax1 = x - gap + 2;
-        const ax2 = ax1 + (gap - 6) * lineP;
-        const ay = baseY + cardH * 0.45;
-        ctx.save();
-        ctx.strokeStyle = i <= activeIdx ? pal.burgundy : "rgba(244,243,241,0.22)";
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(ax1, ay);
-        ctx.lineTo(ax2, ay);
-        ctx.stroke();
-        if (lineP > 0.7) {
-          ctx.fillStyle = i <= activeIdx ? pal.burgundy : "rgba(244,243,241,0.35)";
-          ctx.beginPath();
-          ctx.moveTo(ax2 + 5, ay);
-          ctx.lineTo(ax2 - 4, ay - 5);
-          ctx.lineTo(ax2 - 4, ay + 5);
-          ctx.closePath();
-          ctx.fill();
-        }
-        ctx.restore();
-      }
-
-      ctx.save();
-      ctx.globalAlpha *= LectureMotionEngine.clamp(e);
-      this._roundRect(ctx, x, y, cardW, cardH, 18);
-      ctx.fillStyle = isActive ? pal.cardAccentBg : pal.cardBg;
-      ctx.fill();
-      ctx.strokeStyle = isActive ? pal.cardAccentBorder : pal.cardBorder;
-      ctx.lineWidth = isActive ? 2.2 : 1.2;
-      ctx.stroke();
-
-      // Step number circle
-      ctx.beginPath();
-      ctx.arc(x + 36, y + 38, 19, 0, Math.PI * 2);
-      ctx.fillStyle = isActive ? pal.burgundy : "rgba(244,243,241,0.1)";
-      ctx.fill();
-      ctx.font = "700 14px 'JetBrains Mono', monospace";
-      ctx.fillStyle = pal.ink;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(`0${i + 1}`, x + 36, y + 38);
-
-      // Metric badge top-right if present
-      if (st.badge) {
-        ctx.font = "700 12px 'JetBrains Mono', monospace";
-        const btxt = String(st.badge).slice(0, 16);
-        const bw = ctx.measureText(btxt).width + 18;
-        this._roundRect(ctx, x + cardW - bw - 18, y + 24, bw, 26, 13);
-        ctx.fillStyle = "rgba(223, 195, 148, 0.16)";
-        ctx.fill();
-        ctx.fillStyle = pal.gold;
-        ctx.textAlign = "center";
-        ctx.fillText(btxt, x + cardW - bw / 2 - 18, y + 37);
-      }
-
-      // Title
-      ctx.font = "700 20px 'Manrope', 'Inter', sans-serif";
-      ctx.fillStyle = pal.ink;
-      ctx.textBaseline = "top";
-      const tLines = this._drawWrapped(ctx, st.title || "", x + 22, y + 78, cardW - 44, 26, 2, "left");
-
-      // Detail body
-      ctx.font = "400 15.5px 'Inter', sans-serif";
-      ctx.fillStyle = pal.inkMuted;
-      this._drawWrapped(ctx, st.detail || "", x + 22, y + 88 + tLines * 26, cardW - 44, 23, 5, "left");
-
-      // Bottom active progress bar inside card
-      if (isActive) {
-        const cardProg = LectureMotionEngine.clamp((p * n) - i);
-        ctx.fillStyle = pal.burgundy;
-        this._roundRect(ctx, x + 22, y + cardH - 18, (cardW - 44) * cardProg, 5, 3);
-        ctx.fill();
+      if (nd.sub) {
+        ctx.font = "500 14px 'Inter', sans-serif";
+        ctx.fillStyle = pal.inkMuted;
+        ctx.fillText(this._clipLabel(ctx, nd.sub, 472), leftX + 64, y + 42);
       }
       ctx.restore();
     });
-  }
 
-  // Template 3: Split Comparison (Left Slate vs Right Burgundy)
-  _renderComparisonSplit(ctx, sc, p, pal) {
-    this._renderSceneTitle(ctx, sc, p, pal, 76);
-    const cmp = (sc.visual && sc.visual.comparison) || {};
-    const leftItems = (cmp.leftItems || ["Ограничение без системы", "Повышенный риск ошибок"]).slice(0, 4);
-    const rightItems = (cmp.rightItems || ["Применение метода лекции", "Предсказуемый результат"]).slice(0, 4);
+    // RIGHT STAGE: Kurzgesagt 2.5D Concentric Orbit System
+    const ox = 975;
+    const oy = 326;
+    const rOuter = 178;
+    const rInner = 114;
+    const rot = this.reducedMotion ? 0 : t * 0.22;
 
-    const colW = (this.W - 140) / 2;
-    const colH = 295;
-    const y0 = 178;
-    const eL = LectureMotionEngine.easeOutQuint(p / 0.28);
-    const eR = LectureMotionEngine.easeOutQuint((p - 0.14) / 0.28);
-
-    // Left column (Cool Slate)
     ctx.save();
-    ctx.globalAlpha *= eL;
-    this._roundRect(ctx, 56, y0 + (1 - eL) * 18, colW, colH, 18);
-    ctx.fillStyle = pal.cardBg;
+    // Outer soft pastel halo
+    const halo = ctx.createRadialGradient(ox, oy, 30, ox, oy, rOuter + 38);
+    halo.addColorStop(0, pal.burgundySoft);
+    halo.addColorStop(0.65, pal.tealSoft);
+    halo.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(ox, oy, rOuter + 38, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = pal.cardBorder;
-    ctx.lineWidth = 1.4;
+
+    // Dashed orbital rings
+    ctx.strokeStyle = pal.burgundyBorder;
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([7, 7]);
+    ctx.beginPath();
+    ctx.arc(ox, oy, rOuter, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.font = "800 20px 'Manrope', sans-serif";
-    ctx.fillStyle = pal.inkMuted;
-    ctx.textBaseline = "top";
-    this._drawWrapped(ctx, cmp.leftTitle || "Подход А", 84, y0 + 24 + (1 - eL) * 18, colW - 56, 26, 2, "left");
-
-    leftItems.forEach((item, idx) => {
-      const ie = LectureMotionEngine.stagger(p, idx + 1, 0.09, 0.22);
-      ctx.save();
-      ctx.globalAlpha *= ie;
-      const iy = y0 + 82 + idx * 50;
-      ctx.fillStyle = "rgba(184, 178, 181, 0.35)";
-      ctx.beginPath();
-      ctx.arc(92, iy + 11, 4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.font = "500 16px 'Inter', sans-serif";
-      ctx.fillStyle = pal.ink;
-      this._drawWrapped(ctx, item, 108, iy, colW - 86, 22, 2, "left");
-      ctx.restore();
-    });
-    ctx.restore();
-
-    // VS badge center
-    const vsE = LectureMotionEngine.spring((p - 0.12) / 0.28);
-    ctx.save();
-    ctx.globalAlpha *= vsE;
+    ctx.strokeStyle = pal.isDark ? "rgba(45,212,191,0.35)" : "rgba(15,118,110,0.28)";
+    ctx.setLineDash([4, 6]);
     ctx.beginPath();
-    ctx.arc(this.W / 2, y0 + colH / 2, 24 * vsE, 0, Math.PI * 2);
-    ctx.fillStyle = pal.burgundy;
-    ctx.fill();
-    ctx.font = "800 14px 'JetBrains Mono', monospace";
+    ctx.arc(ox, oy, rInner, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 2.5D Shaded Central Emblem Sphere
+    const coreScale = LectureMotionEngine.spring(p / 0.35);
+    this._withPaperShadow(ctx, pal, 1.5, () => {
+      const sphereG = ctx.createRadialGradient(ox - 18, oy - 22, 8, ox, oy, 74 * coreScale);
+      sphereG.addColorStop(0, pal.burgundyLight);
+      sphereG.addColorStop(1, pal.burgundy);
+      ctx.fillStyle = sphereG;
+      ctx.beginPath();
+      ctx.arc(ox, oy, 72 * coreScale, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    this._drawIcon(ctx, v.coreIcon || "brain", ox, oy - 16, 30 * coreScale, "#FFFFFF");
+    ctx.font = "800 13px 'Manrope', sans-serif";
     ctx.fillStyle = "#FFFFFF";
     ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("VS", this.W / 2, y0 + colH / 2);
-    ctx.restore();
-
-    // Right column (Highlighted Burgundy)
-    const rx = 56 + colW + 28;
-    ctx.save();
-    ctx.globalAlpha *= eR;
-    this._roundRect(ctx, rx, y0 + (1 - eR) * 18, colW, colH, 18);
-    ctx.fillStyle = pal.cardAccentBg;
-    ctx.fill();
-    ctx.strokeStyle = pal.cardAccentBorder;
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    ctx.font = "800 20px 'Manrope', sans-serif";
-    ctx.fillStyle = pal.gold;
     ctx.textBaseline = "top";
-    this._drawWrapped(ctx, cmp.rightTitle || "Решение", rx + 28, y0 + 24 + (1 - eR) * 18, colW - 56, 26, 2, "left");
+    this._drawWrapped(ctx, v.coreLabel || "ОСНОВА", ox, oy + 12, 108, 16, 2, "center");
 
-    rightItems.forEach((item, idx) => {
-      const ie = LectureMotionEngine.stagger(p, idx + 2, 0.09, 0.22);
-      ctx.save();
-      ctx.globalAlpha *= ie;
-      const iy = y0 + 82 + idx * 50;
-      ctx.fillStyle = pal.emerald;
+    // 3 Orbiting Satellites connected to center
+    nodes.forEach((nd, i) => {
+      const ang = -Math.PI / 2 + (i * Math.PI * 2) / 3 + rot;
+      const sx = ox + Math.cos(ang) * rOuter;
+      const sy = oy + Math.sin(ang) * rOuter;
+      const active = beat.index === i;
+
+      // Connecting spoke
+      ctx.strokeStyle = active ? accents[i % 3] : pal.surfaceStroke;
+      ctx.lineWidth = active ? 2.4 : 1.3;
       ctx.beginPath();
-      ctx.arc(rx + 36, iy + 11, 4.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.font = "500 16px 'Inter', sans-serif";
-      ctx.fillStyle = pal.ink;
-      this._drawWrapped(ctx, item, rx + 52, iy, colW - 86, 22, 2, "left");
-      ctx.restore();
-    });
-    ctx.restore();
-
-    // Bottom Verdict bar
-    if (cmp.verdict) {
-      const ve = LectureMotionEngine.easeOutCubic((p - 0.5) / 0.25);
-      ctx.save();
-      ctx.globalAlpha *= ve;
-      this._roundRect(ctx, 56, 492, this.W - 112, 54, 12);
-      ctx.fillStyle = "rgba(244, 243, 241, 0.07)";
-      ctx.fill();
-      ctx.font = "600 16px 'Inter', sans-serif";
-      ctx.fillStyle = pal.gold;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(String(cmp.verdict).slice(0, 96), this.W / 2, 519);
-      ctx.restore();
-    }
-  }
-
-  // Template 4: Animated Metric Chart & Formula Plate (3Blue1Brown / Vox)
-  _renderMetricChart(ctx, sc, p, pal) {
-    this._renderSceneTitle(ctx, sc, p, pal, 76);
-    const v = sc.visual || {};
-    const metrics = (Array.isArray(v.metrics) && v.metrics.length
-      ? v.metrics
-      : [
-          { label: "Ключевой показатель", displayValue: "75%", percent: 75, note: sc.title },
-          { label: "Эффективность метода", displayValue: "88%", percent: 88, note: "По материалу лекции" },
-        ]
-    ).slice(0, 4);
-
-    const hasFormula = Boolean(v.formula);
-    const startY = hasFormula ? 248 : 186;
-    const rowH = hasFormula ? 74 : 84;
-
-    if (hasFormula) {
-      const fe = LectureMotionEngine.easeOutQuint(p / 0.25);
-      ctx.save();
-      ctx.globalAlpha *= fe;
-      this._roundRect(ctx, 56, 166, this.W - 112, 60, 14);
-      ctx.fillStyle = pal.cardAccentBg;
-      ctx.fill();
-      ctx.strokeStyle = pal.cardAccentBorder;
-      ctx.lineWidth = 1.5;
+      ctx.moveTo(ox + Math.cos(ang) * 74, oy + Math.sin(ang) * 74);
+      ctx.lineTo(sx, sy);
       ctx.stroke();
-      ctx.font = "700 20px 'JetBrains Mono', monospace";
-      ctx.fillStyle = pal.gold;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(String(v.formula).slice(0, 74), this.W / 2, 196);
-      ctx.restore();
-    }
 
-    const barMaxW = this.W - 430;
-    metrics.forEach((m, i) => {
-      const e = LectureMotionEngine.easeOutQuint((p - i * 0.12) / 0.34);
-      const y = startY + i * rowH;
-      const pct = LectureMotionEngine.clamp((Number(m.percent) || 65) / 100, 0.15, 1);
-
-      ctx.save();
-      ctx.globalAlpha *= LectureMotionEngine.clamp(e * 1.4);
-      // Label left
-      ctx.font = "700 18px 'Manrope', sans-serif";
-      ctx.fillStyle = pal.ink;
-      ctx.textAlign = "left";
-      ctx.textBaseline = "top";
-      ctx.fillText(String(m.label || "").slice(0, 28), 56, y + 4);
-      if (m.note) {
-        ctx.font = "400 13.5px 'Inter', sans-serif";
-        ctx.fillStyle = pal.inkMuted;
-        ctx.fillText(String(m.note).slice(0, 36), 56, y + 30);
+      // Traveling signal dot along spoke when active
+      if (active && !this.reducedMotion) {
+        const sp = (t * 0.9) % 1;
+        const px = LectureMotionEngine.lerp(ox + Math.cos(ang) * 74, sx, sp);
+        const py = LectureMotionEngine.lerp(oy + Math.sin(ang) * 74, sy, sp);
+        ctx.fillStyle = pal.amber;
+        ctx.beginPath();
+        ctx.arc(px, py, 5, 0, Math.PI * 2);
+        ctx.fill();
       }
 
-      // Animated Bar Track
-      const bx = 340;
-      this._roundRect(ctx, bx, y + 10, barMaxW, 28, 14);
-      ctx.fillStyle = "rgba(244, 243, 241, 0.09)";
-      ctx.fill();
-
-      const fillW = Math.max(28, barMaxW * pct * e);
-      const grad = ctx.createLinearGradient(bx, 0, bx + fillW, 0);
-      grad.addColorStop(0, pal.burgundyDeep || pal.burgundy);
-      grad.addColorStop(1, pal.burgundy);
-      this._roundRect(ctx, bx, y + 10, fillW, 28, 14);
-      ctx.fillStyle = grad;
-      ctx.fill();
-
-      // Metric value right
-      ctx.font = "800 20px 'JetBrains Mono', monospace";
-      ctx.fillStyle = pal.gold;
-      ctx.textAlign = "right";
-      ctx.textBaseline = "middle";
-      ctx.fillText(String(m.displayValue || `${Math.round(pct * 100)}%`).slice(0, 14), this.W - 56, y + 24);
-      ctx.restore();
-    });
-  }
-
-  // Template 5: Architecture / Concept Layers
-  _renderArchitectureLayers(ctx, sc, p, pal) {
-    this._renderSceneTitle(ctx, sc, p, pal, 76);
-    const v = sc.visual || {};
-    const layers = (Array.isArray(v.layers) && v.layers.length
-      ? v.layers
-      : (sc.beats || [sc.title]).slice(0, 3).map((b, i) => ({ title: `Уровень ${i + 1}`, detail: b, accent: i === 0 }))
-    ).slice(0, 4);
-
-    const n = layers.length;
-    const h = Math.min(82, Math.floor(330 / n) - 12);
-    const baseY = 182;
-
-    layers.forEach((lay, i) => {
-      const e = LectureMotionEngine.spring((p - i * 0.11) / 0.34);
-      const y = baseY + i * (h + 14) + (1 - e) * 22;
-      const isAcc = Boolean(lay.accent) || i === 0;
-
-      ctx.save();
-      ctx.globalAlpha *= LectureMotionEngine.clamp(e);
-      this._roundRect(ctx, 56, y, this.W - 112, h, 14);
-      ctx.fillStyle = isAcc ? pal.cardAccentBg : pal.cardBg;
-      ctx.fill();
-      ctx.strokeStyle = isAcc ? pal.cardAccentBorder : pal.cardBorder;
-      ctx.lineWidth = isAcc ? 2 : 1.2;
-      ctx.stroke();
-
-      // Left vertical stripe
-      this._roundRect(ctx, 56, y, 8, h, 4);
-      ctx.fillStyle = isAcc ? pal.burgundy : "rgba(244,243,241,0.22)";
-      ctx.fill();
-
-      // Layer number & title
-      ctx.font = "700 13px 'JetBrains Mono', monospace";
-      ctx.fillStyle = isAcc ? pal.gold : pal.inkMuted;
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      ctx.fillText(`L${n - i}`, 84, y + h / 2);
-
-      ctx.font = "800 19px 'Manrope', sans-serif";
-      ctx.fillStyle = pal.ink;
-      ctx.fillText(String(lay.title || "").slice(0, 32), 132, y + h / 2);
-
-      ctx.font = "400 15.5px 'Inter', sans-serif";
-      ctx.fillStyle = pal.inkMuted;
-      ctx.textBaseline = "top";
-      this._drawWrapped(ctx, lay.detail || "", 450, y + (h > 68 ? 18 : 14), this.W - 530, 22, 2, "left");
-      ctx.restore();
-    });
-  }
-
-  // Template 6: Final Summary Takeaways Grid
-  _renderSummaryTakeaways(ctx, sc, p, pal) {
-    this._renderSceneTitle(ctx, sc, p, pal, 76);
-    const v = sc.visual || {};
-    const items = (Array.isArray(v.takeaways) && v.takeaways.length
-      ? v.takeaways
-      : (sc.beats || []).map((b, i) => ({ title: `Вывод ${i + 1}`, detail: b }))
-    ).slice(0, 4);
-
-    const cols = 2;
-    const gap = 20;
-    const cw = (this.W - 112 - gap) / cols;
-    const ch = 154;
-    const y0 = 186;
-
-    items.forEach((it, i) => {
-      const e = LectureMotionEngine.spring((p - i * 0.12) / 0.34);
-      const col = i % 2;
-      const row = Math.floor(i / 2);
-      const x = 56 + col * (cw + gap);
-      const y = y0 + row * (ch + gap) + (1 - e) * 18;
-
-      ctx.save();
-      ctx.globalAlpha *= LectureMotionEngine.clamp(e);
-      this._roundRect(ctx, x, y, cw, ch, 16);
-      ctx.fillStyle = i === 0 ? pal.cardAccentBg : pal.cardBg;
-      ctx.fill();
-      ctx.strokeStyle = i === 0 ? pal.cardAccentBorder : pal.cardBorder;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
-      // Check badge
+      // Satellite disc
+      const sr = active ? 42 : 34;
+      this._withPaperShadow(ctx, pal, active ? 1.4 : 0.9, () => {
+        ctx.fillStyle = pal.surface;
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.strokeStyle = active ? accents[i % 3] : pal.surfaceStroke;
+      ctx.lineWidth = active ? 3 : 1.5;
       ctx.beginPath();
-      ctx.arc(x + 30, y + 34, 13, 0, Math.PI * 2);
-      ctx.fillStyle = pal.burgundy;
+      ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+      ctx.stroke();
+      this._drawIcon(ctx, nd.icon || "spark", sx, sy, active ? 26 : 22, accents[i % 3]);
+    });
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // TOOL 2: mechanism_flow (Living Pipeline + Object Persistence Packet)
+  // =========================================================================
+  _renderMechanismFlow(ctx, sc, p, beat, pal, t) {
+    this._renderStageHeading(ctx, sc, p, pal, "left");
+    const v = sc.visual || {};
+    let stages = Array.isArray(v.stages) && v.stages.length ? v.stages : [];
+    if (!stages.length && Array.isArray(v.steps) && v.steps.length) {
+      stages = v.steps.map((s, i) => ({
+        label: s.title || `Этап ${i + 1}`,
+        action: s.detail || "",
+        icon: ["token", "gear", "network"][i % 3],
+        metric: s.badge || "",
+      }));
+    }
+    if (!stages.length) {
+      stages = (sc.beats || [sc.title]).slice(0, 3).map((b, i) => ({
+        label: `Этап ${i + 1}`,
+        action: String(b).slice(0, 36),
+        icon: ["token", "gear", "spark"][i % 3],
+      }));
+    }
+    stages = stages.slice(0, 3);
+
+    const trackY = 330;
+    const inX = 112;
+    const outX = 1168;
+    const stationXs = [375, 640, 905];
+    const accents = [pal.burgundy, pal.teal, pal.indigo];
+    const softs = [pal.burgundySoft, pal.tealSoft, pal.indigoSoft];
+
+    // 1. Continuous Conduit Track (Input -> S1 -> S2 -> S3 -> Output)
+    const pipePts = [inX + 46, stationXs[0], stationXs[1], stationXs[2], outX - 46];
+    ctx.save();
+    // Base translucent rail
+    ctx.strokeStyle = pal.isDark ? "rgba(255,255,255,0.16)" : "rgba(28,25,23,0.12)";
+    ctx.lineWidth = 10;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(pipePts[0], trackY);
+    ctx.lineTo(pipePts[pipePts.length - 1], trackY);
+    ctx.stroke();
+
+    // Animated filled progress conduit
+    const travelX = LectureMotionEngine.lerp(pipePts[0], pipePts[pipePts.length - 1], LectureMotionEngine.easeInOutCubic(p));
+    const fillGrad = ctx.createLinearGradient(pipePts[0], trackY, pipePts[pipePts.length - 1], trackY);
+    fillGrad.addColorStop(0, pal.burgundy);
+    fillGrad.addColorStop(0.55, pal.amber);
+    fillGrad.addColorStop(1, pal.teal);
+    ctx.strokeStyle = fillGrad;
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(pipePts[0], trackY);
+    ctx.lineTo(travelX, trackY);
+    ctx.stroke();
+
+    // Directional animated chevrons along the conduit
+    if (!this.reducedMotion) {
+      ctx.strokeStyle = pal.isDark ? "rgba(255,255,255,0.32)" : "rgba(255,255,255,0.8)";
+      ctx.lineWidth = 2;
+      const offset = (t * 48) % 36;
+      for (let cx = pipePts[0] + 18 + offset; cx < travelX - 10; cx += 36) {
+        ctx.beginPath();
+        ctx.moveTo(cx - 5, trackY - 4);
+        ctx.lineTo(cx, trackY);
+        ctx.lineTo(cx - 5, trackY + 4);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+
+    // 2. Left Input Portal & Right Output Portal
+    const drawPortal = (cx, label, icon, color, soft, filled) => {
+      ctx.save();
+      this._withPaperShadow(ctx, pal, 0.9, () => {
+        this._roundRect(ctx, cx - 50, trackY - 44, 100, 88, 18);
+        ctx.fillStyle = filled ? soft : pal.surface;
+        ctx.fill();
+      });
+      this._roundRect(ctx, cx - 50, trackY - 44, 100, 88, 18);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      this._drawIcon(ctx, icon, cx, trackY - 6, 28, color);
+      ctx.font = "700 13.5px 'Manrope', sans-serif";
+      ctx.fillStyle = pal.ink;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      this._drawWrapped(ctx, label, cx, trackY + 56, 134, 18, 2, "center");
+      ctx.restore();
+    };
+
+    drawPortal(inX, v.inputLabel || "Вход", "doc", pal.inkSecondary, pal.surfaceSoft, true);
+    drawPortal(outX, v.outputLabel || "Результат", "target", pal.teal, pal.tealSoft, p > 0.78);
+
+    // 3. Three Interactive Transformation Stations (Circular 2.5D Hubs + Clean Callouts Above/Below!)
+    stages.forEach((st, i) => {
+      const sx = stationXs[i];
+      const enter = LectureMotionEngine.spring((p - i * 0.08) / 0.28);
+      const isActive = beat.index === i;
+      const isDone = beat.index > i;
+      const col = accents[i % 3];
+      const soft = softs[i % 3];
+
+      ctx.save();
+      ctx.globalAlpha *= LectureMotionEngine.clamp(enter);
+
+      // Breathing halo around active transformation station
+      if (isActive) {
+        const pulse = this.reducedMotion ? 1 : 1 + Math.sin(t * 3.5) * 0.08;
+        ctx.fillStyle = soft;
+        ctx.beginPath();
+        ctx.arc(sx, trackY, 72 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Main 2.5D circular hub
+      const hubR = isActive ? 54 : 46;
+      this._withPaperShadow(ctx, pal, isActive ? 1.5 : 0.9, () => {
+        ctx.fillStyle = isActive ? col : pal.surface;
+        ctx.beginPath();
+        ctx.arc(sx, trackY, hubR, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.strokeStyle = isActive || isDone ? col : pal.surfaceStroke;
+      ctx.lineWidth = isActive ? 3 : 2;
+      ctx.beginPath();
+      ctx.arc(sx, trackY, hubR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      this._drawIcon(ctx, st.icon || ["token", "gear", "network"][i % 3], sx, trackY, isActive ? 34 : 28, isActive ? "#FFFFFF" : col);
+
+      // Step number micro-badge at top-right of hub
+      ctx.fillStyle = isDone ? pal.teal : pal.amber;
+      ctx.beginPath();
+      ctx.arc(sx + hubR * 0.72, trackY - hubR * 0.72, 14, 0, Math.PI * 2);
       ctx.fill();
-      ctx.font = "700 14px 'Inter', sans-serif";
+      ctx.font = "800 12px 'JetBrains Mono', monospace";
       ctx.fillStyle = "#FFFFFF";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText("✓", x + 30, y + 34);
+      ctx.fillText(isDone ? "✓" : `0${i + 1}`, sx + hubR * 0.72, trackY - hubR * 0.72);
 
-      ctx.font = "700 18px 'Manrope', sans-serif";
-      ctx.fillStyle = pal.ink;
+      // Metric badge above hub if present
+      if (st.metric) {
+        ctx.font = "700 13px 'JetBrains Mono', monospace";
+        const mTxt = String(st.metric).slice(0, 14);
+        const mw = ctx.measureText(mTxt).width + 20;
+        this._roundRect(ctx, sx - mw / 2, trackY - 120, mw, 26, 13);
+        ctx.fillStyle = pal.amberSoft;
+        ctx.fill();
+        ctx.strokeStyle = pal.amber;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.fillStyle = pal.amber;
+        ctx.fillText(mTxt, sx, trackY - 107);
+      }
+
+      // Clean floating label & short explanation BELOW hub (no heavy box!)
+      ctx.font = "800 18.5px 'Manrope', sans-serif";
+      ctx.fillStyle = isActive ? col : pal.ink;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      const lblLines = this._drawWrapped(ctx, st.label || `Этап ${i + 1}`, sx, trackY + 66, 236, 23, 2, "center");
+
+      if (st.action) {
+        ctx.font = "500 14px 'Inter', sans-serif";
+        ctx.fillStyle = pal.inkSecondary;
+        this._drawWrapped(ctx, st.action, sx, trackY + 72 + lblLines * 23, 242, 19.5, 3, "center");
+      }
+
+      // Micro visual transformation above active station (e.g., splitting into 3 colored micro-chips!)
+      if (isActive) {
+        const splitP = LectureMotionEngine.easeOutCubic(beat.progress);
+        const chipColors = [pal.burgundy, pal.amber, pal.teal];
+        [-1, 0, 1].forEach((dir, ci) => {
+          const cx = sx + dir * 26 * splitP;
+          const cy = trackY - 72 - Math.abs(dir) * 4;
+          this._roundRect(ctx, cx - 9, cy - 6, 18, 12, 4);
+          ctx.fillStyle = chipColors[ci];
+          ctx.fill();
+        });
+      }
+      ctx.restore();
+    });
+
+    // 4. Object Persistence: Glowing Focal Packet traveling smoothly between Input & Output (zero portal overlap!)
+    ctx.save();
+    ctx.font = "800 12.5px 'JetBrains Mono', monospace";
+    const packetTxt = this._clipLabel(ctx, v.packetLabel || "Сигнал", 116);
+    const pw = Math.max(66, ctx.measureText(packetTxt).width + 24);
+    const pktMinX = inX + 56 + pw / 2 + 12;
+    const pktMaxX = outX - 56 - pw / 2 - 12;
+    const pktX = LectureMotionEngine.lerp(pktMinX, pktMaxX, LectureMotionEngine.easeInOutCubic(p));
+    const pktY = trackY - 114 - (this.reducedMotion ? 0 : Math.sin(t * 3.6) * 3);
+    // Thin vertical drop tether from packet down toward active rail
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = pal.amber;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(pktX, pktY + 15);
+    ctx.lineTo(pktX, trackY - 56);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    this._withPaperShadow(ctx, pal, 1.3, () => {
+      this._roundRect(ctx, pktX - pw / 2, pktY - 15, pw, 30, 15);
+      ctx.fillStyle = pal.amber;
+      ctx.fill();
+    });
+    ctx.fillStyle = "#FFFFFF";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(packetTxt, pktX, pktY);
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // TOOL 3: anatomy_cutaway (2.5D Cross-Section + Kurzgesagt HUD Leader Lines)
+  // =========================================================================
+  _renderAnatomyCutaway(ctx, sc, p, beat, pal, t) {
+    this._renderStageHeading(ctx, sc, p, pal, "center");
+    const v = sc.visual || {};
+    let parts = Array.isArray(v.parts) && v.parts.length ? v.parts : [];
+    if (!parts.length && Array.isArray(v.layers) && v.layers.length) {
+      const z = ["core", "middle", "outer", "risk"];
+      parts = v.layers.map((ly, i) => ({
+        label: ly.title || `Слой ${i + 1}`,
+        role: ly.detail || "",
+        zone: z[i % z.length],
+        icon: "layers",
+      }));
+    }
+    if (!parts.length) {
+      parts = (sc.beats || [sc.title]).slice(0, 3).map((b, i) => ({
+        label: `Уровень ${i + 1}`,
+        role: String(b).slice(0, 40),
+        zone: ["core", "middle", "outer"][i % 3],
+        icon: "layers",
+      }));
+    }
+    parts = parts.slice(0, 4);
+
+    const cx = this.W / 2;
+    const cy = 342;
+    const zoneStyle = {
+      core: { col: pal.burgundy, soft: pal.burgundySoft },
+      middle: { col: pal.teal, soft: pal.tealSoft },
+      outer: { col: pal.indigo, soft: pal.indigoSoft },
+      risk: { col: pal.coralRisk, soft: pal.coralSoft },
+    };
+
+    // Draw 2.5D Concentric Cutaway Rings (outer -> inner)
+    const radii = [166, 122, 78];
+    const ringZones = ["outer", "middle", "core"];
+    ctx.save();
+    radii.forEach((rad, ri) => {
+      const zKey = ringZones[ri];
+      const st = zoneStyle[zKey];
+      const enter = LectureMotionEngine.spring((p - ri * 0.08) / 0.32);
+      const r = rad * enter;
+      const isLit = parts[beat.index % parts.length]?.zone === zKey || beat.index === (2 - ri);
+
+      this._withPaperShadow(ctx, pal, isLit ? 1.4 : 0.8, () => {
+        ctx.fillStyle = isLit ? st.soft : pal.surface;
+        ctx.beginPath();
+        // Cutaway wedge slice (opening 38 degrees at top-right to reveal internal anatomy!)
+        ctx.arc(cx, cy, r, -Math.PI * 0.06, Math.PI * 1.72);
+        ctx.lineTo(cx, cy);
+        ctx.closePath();
+        ctx.fill();
+      });
+
+      ctx.strokeStyle = isLit ? st.col : pal.surfaceStroke;
+      ctx.lineWidth = isLit ? 3 : 1.6;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, -Math.PI * 0.06, Math.PI * 1.72);
+      ctx.stroke();
+
+      // Dashed cutaway edge (inspired by @UnstoppableWhatIf cross-section!)
+      ctx.setLineDash([5, 5]);
+      ctx.strokeStyle = st.col;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(-Math.PI * 0.28) * r, cy + Math.sin(-Math.PI * 0.28) * r);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    });
+
+    // Core inner emblem
+    const corePulse = this.reducedMotion ? 1 : 1 + Math.sin(t * 2.8) * 0.04;
+    ctx.fillStyle = pal.burgundy;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 44 * corePulse, 0, Math.PI * 2);
+    ctx.fill();
+    this._drawIcon(ctx, v.coreIcon || "layers", cx, cy, 26, "#FFFFFF");
+    ctx.restore();
+
+    // Kurzgesagt Angled HUD Leader Lines + Callouts on Left & Right
+    const anchorCoords = [
+      { ax: cx - 34, ay: cy - 30, mx: cx - 210, my: 215, tx: 60, side: "left" },
+      { ax: cx + 96, ay: cy - 42, mx: cx + 215, my: 215, tx: 1220, side: "right" },
+      { ax: cx - 122, ay: cy + 56, mx: cx - 215, my: 432, tx: 60, side: "left" },
+      { ax: cx + 130, ay: cy + 62, mx: cx + 215, my: 432, tx: 1220, side: "right" },
+    ];
+
+    parts.forEach((pt, i) => {
+      const a = anchorCoords[i];
+      const st = zoneStyle[pt.zone] || zoneStyle.middle;
+      const isLit = beat.index % parts.length === i;
+      const enter = LectureMotionEngine.easeOutCubic((p - i * 0.1) / 0.28);
+
+      ctx.save();
+      ctx.globalAlpha *= enter;
+      const shelfEnd = a.side === "left" ? a.tx + 286 : a.tx - 286;
+      this._drawLeaderLine(ctx, a.ax, a.ay, a.mx, a.my, shelfEnd, a.my, isLit ? st.col : pal.inkMuted, enter);
+
+      // Callout card anchored neatly on the side
+      const bx = a.side === "left" ? a.tx : a.tx - 286;
+      const by = a.my - 40;
+      this._withPaperShadow(ctx, pal, isLit ? 1.3 : 0.65, () => {
+        this._roundRect(ctx, bx, by, 286, 86, 14);
+        ctx.fillStyle = isLit ? pal.surface : pal.surfaceSoft;
+        ctx.fill();
+      });
+      this._roundRect(ctx, bx, by, 286, 86, 14);
+      ctx.strokeStyle = isLit ? st.col : pal.surfaceStroke;
+      ctx.lineWidth = isLit ? 2.2 : 1.2;
+      ctx.stroke();
+
+      // Icon disc
+      ctx.fillStyle = st.soft;
+      ctx.beginPath();
+      ctx.arc(bx + 28, by + 43, 18, 0, Math.PI * 2);
+      ctx.fill();
+      this._drawIcon(ctx, pt.icon || "layers", bx + 28, by + 43, 19, st.col);
+
+      ctx.font = "800 16.5px 'Manrope', sans-serif";
+      ctx.fillStyle = isLit ? st.col : pal.ink;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
-      this._drawWrapped(ctx, it.title || "", x + 56, y + 22, cw - 76, 24, 1, "left");
+      this._drawWrapped(ctx, pt.label || "", bx + 56, by + 16, 216, 21, 1, "left");
 
-      ctx.font = "400 15px 'Inter', sans-serif";
-      ctx.fillStyle = pal.inkMuted;
-      this._drawWrapped(ctx, it.detail || "", x + 24, y + 64, cw - 48, 22, 3, "left");
+      ctx.font = "500 13.5px 'Inter', sans-serif";
+      ctx.fillStyle = pal.inkSecondary;
+      this._drawWrapped(ctx, pt.role || "", bx + 56, by + 41, 216, 18, 2, "left");
       ctx.restore();
     });
   }
 
-  // Crisp Deaf/HoH Subtitle Dock
+  // =========================================================================
+  // TOOL 4: spatial_constellation (3Blue1Brown Vector Space + Attention Arcs)
+  // =========================================================================
+  _renderSpatialConstellation(ctx, sc, p, beat, pal, t) {
+    this._renderStageHeading(ctx, sc, p, pal, "left");
+    const v = sc.visual || {};
+    const px0 = 84;
+    const py0 = 136;
+    const pw = this.W - 168;
+    const ph = 408;
+
+    const nodes = (Array.isArray(v.nodes) && v.nodes.length
+      ? v.nodes
+      : [
+          { label: "Контекст", group: 0, x: 24, y: 34, size: 3 },
+          { label: "Смысл", group: 0, x: 48, y: 26, size: 2 },
+          { label: "Внимание", group: 1, x: 74, y: 36, size: 3 },
+          { label: "Вектор", group: 2, x: 35, y: 72, size: 2 },
+          { label: "Ответ", group: 1, x: 68, y: 72, size: 2 },
+        ]
+    ).slice(0, 6);
+
+    const links = Array.isArray(v.links) && v.links.length
+      ? v.links
+      : nodes.slice(1).map((_, idx) => ({ from: idx, to: idx + 1, weight: 0.78 }));
+
+    const gColors = [pal.burgundy, pal.teal, pal.indigo];
+    const gSofts = [pal.burgundySoft, pal.tealSoft, pal.indigoSoft];
+
+    // 1. Coordinate Stage Plate with Axes
+    ctx.save();
+    this._withPaperShadow(ctx, pal, 0.7, () => {
+      this._roundRect(ctx, px0, py0, pw, ph, 18);
+      ctx.fillStyle = pal.surface;
+      ctx.fill();
+    });
+    this._roundRect(ctx, px0, py0, pw, ph, 18);
+    ctx.strokeStyle = pal.surfaceStroke;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Soft coordinate grid inside plane
+    ctx.strokeStyle = pal.isDark ? "rgba(255,255,255,0.06)" : "rgba(28,25,23,0.05)";
+    ctx.lineWidth = 1;
+    for (let gx = px0 + 80; gx < px0 + pw; gx += 80) {
+      ctx.beginPath();
+      ctx.moveTo(gx, py0 + 18);
+      ctx.lineTo(gx, py0 + ph - 18);
+      ctx.stroke();
+    }
+    for (let gy = py0 + 68; gy < py0 + ph; gy += 68) {
+      ctx.beginPath();
+      ctx.moveTo(px0 + 18, gy);
+      ctx.lineTo(px0 + pw - 18, gy);
+      ctx.stroke();
+    }
+
+    // Axes Labels
+    ctx.font = "700 12px 'JetBrains Mono', monospace";
+    ctx.fillStyle = pal.inkMuted;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(`${String(v.axisX || "КОНТЕКСТ").toUpperCase()} →`, px0 + pw - 20, py0 + ph - 12);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillText(`↑ ${String(v.axisY || "СХОДСТВО").toUpperCase()}`, px0 + 20, py0 + 14);
+
+    // Map node percentage coordinates to pixels with gentle organic drift
+    const pts = nodes.map((nd, i) => {
+      const nx = LectureMotionEngine.clamp((Number(nd.x) || 25 + i * 14) / 100, 0.12, 0.88);
+      const ny = LectureMotionEngine.clamp((Number(nd.y) || 35 + (i % 2) * 32) / 100, 0.18, 0.82);
+      const driftX = this.reducedMotion ? 0 : Math.sin(t * 0.9 + i * 1.7) * 5;
+      const driftY = this.reducedMotion ? 0 : Math.cos(t * 0.8 + i * 2.1) * 4;
+      return {
+        ...nd,
+        px: px0 + nx * pw + driftX,
+        py: py0 + ny * ph + driftY,
+        col: gColors[(Number(nd.group) || 0) % 3],
+        soft: gSofts[(Number(nd.group) || 0) % 3],
+      };
+    });
+
+    // Soft cluster clouds behind groups
+    [0, 1, 2].forEach((grp) => {
+      const gPts = pts.filter((pt) => (Number(pt.group) || 0) % 3 === grp);
+      if (!gPts.length) return;
+      const avgX = gPts.reduce((a, b) => a + b.px, 0) / gPts.length;
+      const avgY = gPts.reduce((a, b) => a + b.py, 0) / gPts.length;
+      ctx.fillStyle = gSofts[grp];
+      ctx.globalAlpha = pal.isDark ? 0.35 : 0.65;
+      ctx.beginPath();
+      ctx.ellipse(avgX, avgY, 130, 82, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    });
+
+    // 2. Weighted Curved Attention Arcs + Flowing Signal Particles
+    links.forEach((lk, li) => {
+      const a = pts[Number(lk.from) % pts.length];
+      const b = pts[Number(lk.to) % pts.length];
+      if (!a || !b || a === b) return;
+      const weight = LectureMotionEngine.clamp(Number(lk.weight) || 0.7, 0.25, 1);
+      const enter = LectureMotionEngine.easeOutCubic((p - 0.1 - li * 0.06) / 0.28);
+      if (enter <= 0.01) return;
+
+      const midX = (a.px + b.px) / 2;
+      const midY = (a.py + b.py) / 2 - 36 * (li % 2 === 0 ? 1 : -1);
+      const isLit = beat.index === (li % 3);
+
+      ctx.save();
+      ctx.strokeStyle = isLit ? pal.burgundy : pal.teal;
+      ctx.globalAlpha = (isLit ? 0.88 : 0.38) * enter;
+      ctx.lineWidth = 1.6 + weight * 3.4;
+      ctx.beginPath();
+      ctx.moveTo(a.px, a.py);
+      ctx.quadraticCurveTo(midX, midY, b.px, b.py);
+      ctx.stroke();
+
+      // Animated signal bead sliding along quadratic curve
+      if (!this.reducedMotion && enter > 0.6) {
+        const u = (t * 0.55 + li * 0.27) % 1;
+        const bx = (1 - u) * (1 - u) * a.px + 2 * (1 - u) * u * midX + u * u * b.px;
+        const by = (1 - u) * (1 - u) * a.py + 2 * (1 - u) * u * midY + u * u * b.py;
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = isLit ? pal.amber : pal.tealLight;
+        ctx.beginPath();
+        ctx.arc(bx, by, isLit ? 5.5 : 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+
+    // 3. Shaded 2.5D Concept Nodes
+    pts.forEach((pt, i) => {
+      const enter = LectureMotionEngine.spring((p - i * 0.06) / 0.3);
+      const r = (18 + (Number(pt.size) || 2) * 5) * enter;
+      const active = (Number(pt.group) || 0) % 3 === beat.index;
+
+      ctx.save();
+      if (active) {
+        ctx.fillStyle = pt.soft;
+        ctx.beginPath();
+        ctx.arc(pt.px, pt.py, r + 14, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      this._withPaperShadow(ctx, pal, active ? 1.3 : 0.8, () => {
+        ctx.fillStyle = active ? pt.col : pal.surface;
+        ctx.beginPath();
+        ctx.arc(pt.px, pt.py, r, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.strokeStyle = pt.col;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(pt.px, pt.py, r, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Inner core dot
+      ctx.fillStyle = active ? "#FFFFFF" : pt.col;
+      ctx.beginPath();
+      ctx.arc(pt.px, pt.py, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Crisp word-safe pill label below node (never mid-word cut!)
+      ctx.font = "700 14px 'Manrope', sans-serif";
+      const lbl = this._clipLabel(ctx, pt.label || "", 190);
+      const lw = ctx.measureText(lbl).width + 22;
+      const ly = pt.py + r + 10;
+      const clampedX = Math.max(px0 + lw / 2 + 10, Math.min(px0 + pw - lw / 2 - 10, pt.px));
+      this._roundRect(ctx, clampedX - lw / 2, ly, lw, 26, 13);
+      ctx.fillStyle = pal.surface;
+      ctx.fill();
+      ctx.strokeStyle = active ? pt.col : pal.surfaceStroke;
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.fillStyle = pal.ink;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(lbl, clampedX, ly + 13);
+      ctx.restore();
+    });
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // TOOL 5: versus_balance (Animated Visual Balance Scale + Contrast Duel)
+  // =========================================================================
+  _renderVersusBalance(ctx, sc, p, beat, pal, t) {
+    this._renderStageHeading(ctx, sc, p, pal, "center");
+    const v = sc.visual || {};
+    const cmp = v.comparison || v;
+    const leftTitle = cmp.leftTitle || "Обычный подход";
+    const rightTitle = cmp.rightTitle || "Решение из лекции";
+    const leftPts = (cmp.leftPoints || cmp.leftItems || ["Риск ошибок", "Потеря точности"]).slice(0, 3);
+    const rightPts = (cmp.rightPoints || cmp.rightItems || ["Устойчивый механизм", "Предсказуемый результат"]).slice(0, 3);
+    const leftScore = LectureMotionEngine.clamp(Number(cmp.leftScore) || 34, 15, 95);
+    const rightScore = LectureMotionEngine.clamp(Number(cmp.rightScore) || 88, 15, 98);
+    const verdict = cmp.verdict || "";
+
+    const cx = this.W / 2;
+    const pivotY = 200;
+    // Dynamic tilt angle favoring the higher score!
+    const targetTilt = ((rightScore - leftScore) / 100) * 0.16;
+    const tilt = targetTilt * LectureMotionEngine.easeOutCubic((p - 0.12) / 0.45);
+    const armLen = 310;
+
+    // 1. Center Fulcrum & Tilting Balance Beam
+    ctx.save();
+    // Fulcrum triangle
+    ctx.fillStyle = pal.burgundy;
+    ctx.beginPath();
+    ctx.moveTo(cx, pivotY);
+    ctx.lineTo(cx - 22, pivotY + 34);
+    ctx.lineTo(cx + 22, pivotY + 34);
+    ctx.closePath();
+    ctx.fill();
+
+    const lx = cx - Math.cos(tilt) * armLen;
+    const ly = pivotY - Math.sin(tilt) * armLen;
+    const rx = cx + Math.cos(tilt) * armLen;
+    const ry = pivotY + Math.sin(tilt) * armLen;
+
+    // Beam bar
+    ctx.strokeStyle = pal.inkSecondary;
+    ctx.lineWidth = 6;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(lx, ly);
+    ctx.lineTo(rx, ry);
+    ctx.stroke();
+
+    // Pivot pin
+    ctx.fillStyle = pal.surface;
+    ctx.beginPath();
+    ctx.arc(cx, pivotY, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = pal.burgundy;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Vertical suspension cords to both trays
+    ctx.strokeStyle = pal.surfaceStroke;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(lx, ly);
+    ctx.lineTo(lx, ly + 46);
+    ctx.moveTo(rx, ry);
+    ctx.lineTo(rx, ry + 46);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    // 2. Left Tray (Muted Slate / Coral Risk) vs Right Tray (Bright Teal + Burgundy Solution)
+    const drawTray = (tx, ty, title, icon, pts, score, isRight, active) => {
+      const tw = 460;
+      const th = 224;
+      const x0 = tx - tw / 2;
+      const y0 = ty + 46;
+      const accent = isRight ? pal.teal : pal.coralRisk;
+      const soft = isRight ? pal.tealSoft : pal.coralSoft;
+
+      ctx.save();
+      this._withPaperShadow(ctx, pal, active ? 1.45 : 0.85, () => {
+        this._roundRect(ctx, x0, y0, tw, th, 18);
+        ctx.fillStyle = pal.surface;
+        ctx.fill();
+      });
+      this._roundRect(ctx, x0, y0, tw, th, 18);
+      ctx.strokeStyle = active ? accent : pal.surfaceStroke;
+      ctx.lineWidth = active ? 2.4 : 1.4;
+      if (!isRight) ctx.setLineDash([7, 5]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Header with icon + score pill
+      ctx.fillStyle = soft;
+      ctx.beginPath();
+      ctx.arc(x0 + 34, y0 + 36, 18, 0, Math.PI * 2);
+      ctx.fill();
+      this._drawIcon(ctx, icon, x0 + 34, y0 + 36, 20, accent);
+
+      ctx.font = "800 19px 'Manrope', sans-serif";
+      ctx.fillStyle = pal.ink;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(String(title).slice(0, 24), x0 + 62, y0 + 36);
+
+      // Animated score count-up pill right
+      const curScore = Math.round(score * LectureMotionEngine.easeOutCubic(p / 0.55));
+      this._roundRect(ctx, x0 + tw - 82, y0 + 22, 64, 28, 14);
+      ctx.fillStyle = soft;
+      ctx.fill();
+      ctx.font = "800 14px 'JetBrains Mono', monospace";
+      ctx.fillStyle = accent;
+      ctx.textAlign = "center";
+      ctx.fillText(`${curScore}%`, x0 + tw - 50, y0 + 36);
+
+      // Crisp short visual points
+      pts.forEach((pt, pi) => {
+        const pe = LectureMotionEngine.easeOutCubic((p - 0.14 - pi * 0.1) / 0.22);
+        ctx.save();
+        ctx.globalAlpha *= pe;
+        const py = y0 + 78 + pi * 46;
+        ctx.fillStyle = soft;
+        ctx.beginPath();
+        ctx.arc(x0 + 32, py + 11, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.font = "800 12px 'Inter', sans-serif";
+        ctx.fillStyle = accent;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(isRight ? "✓" : "✕", x0 + 32, py + 11);
+
+        ctx.font = "500 15.5px 'Inter', sans-serif";
+        ctx.fillStyle = pal.inkSecondary;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        this._drawWrapped(ctx, pt, x0 + 54, py + 1, tw - 74, 20, 2, "left");
+        ctx.restore();
+      });
+      ctx.restore();
+    };
+
+    drawTray(lx, ly, leftTitle, cmp.leftIcon || "shield", leftPts, leftScore, false, beat.index === 0);
+    drawTray(rx, ry, rightTitle, cmp.rightIcon || "spark", rightPts, rightScore, true, beat.index >= 1);
+
+    // 3. Bottom Verdict with Vox Amber Highlighter Sweep (Beat 3)
+    if (verdict) {
+      const ve = LectureMotionEngine.easeOutCubic((p - 0.45) / 0.25);
+      ctx.save();
+      ctx.globalAlpha *= ve;
+      ctx.font = "800 18px 'Manrope', sans-serif";
+      const vTxt = String(verdict).slice(0, 74);
+      const vw = ctx.measureText(vTxt).width;
+      this._drawHighlighter(ctx, cx - vw / 2, 514, vw, 28, (p - 0.5) / 0.28, pal.amberMarker);
+      ctx.fillStyle = pal.ink;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(vTxt, cx, 528);
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // TOOL 6: dynamic_scale (Animated Count-Up Radial Gauges / Bars + Formula)
+  // =========================================================================
+  _renderDynamicScale(ctx, sc, p, beat, pal) {
+    this._renderStageHeading(ctx, sc, p, pal, "left");
+    const v = sc.visual || {};
+    const items = (Array.isArray(v.items) && v.items.length
+      ? v.items
+      : Array.isArray(v.metrics) && v.metrics.length
+        ? v.metrics.map((m) => ({ label: m.label, value: m.displayValue, percent: m.percent, note: m.note }))
+        : [
+            { label: "Точность", value: "92%", percent: 92, note: "Ключевой показатель", accent: true },
+            { label: "Скорость", value: "78%", percent: 78, note: "Оптимизация" },
+            { label: "Стабильность", value: "85%", percent: 85, note: "Повторяемость" },
+          ]
+    ).slice(0, 4);
+
+    const hasFormula = Boolean(v.formula);
+    if (hasFormula) {
+      const fe = LectureMotionEngine.easeOutQuint(p / 0.24);
+      ctx.save();
+      ctx.globalAlpha *= fe;
+      this._withPaperShadow(ctx, pal, 0.8, () => {
+        this._roundRect(ctx, 48, 128, this.W - 96, 56, 14);
+        ctx.fillStyle = pal.surface;
+        ctx.fill();
+      });
+      this._roundRect(ctx, 48, 128, this.W - 96, 56, 14);
+      ctx.strokeStyle = pal.burgundyBorder;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.font = "700 20px 'JetBrains Mono', monospace";
+      ctx.fillStyle = pal.burgundy;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(String(v.formula).slice(0, 68), this.W / 2, 156);
+      ctx.restore();
+    }
+
+    const useRadial = v.chartType === "radial" || (items.length <= 3 && !hasFormula);
+    const accents = [pal.burgundy, pal.teal, pal.indigo, pal.amber];
+    const softs = [pal.burgundySoft, pal.tealSoft, pal.indigoSoft, pal.amberSoft];
+
+    if (useRadial) {
+      const n = items.length;
+      const slotW = (this.W - 120) / n;
+      const cy = hasFormula ? 356 : 326;
+      const rad = 84;
+
+      items.forEach((it, i) => {
+        const cx = 60 + slotW * i + slotW / 2;
+        const pct = LectureMotionEngine.clamp((Number(it.percent) || 70) / 100, 0.12, 1);
+        const prog = LectureMotionEngine.easeOutQuint((p - i * 0.1) / 0.42);
+        const col = accents[i % 4];
+        const active = beat.index % n === i;
+
+        ctx.save();
+        this._withPaperShadow(ctx, pal, active ? 1.3 : 0.75, () => {
+          ctx.fillStyle = pal.surface;
+          ctx.beginPath();
+          ctx.arc(cx, cy, rad + 18, 0, Math.PI * 2);
+          ctx.fill();
+        });
+
+        // Track ring
+        ctx.strokeStyle = softs[i % 4];
+        ctx.lineWidth = 15;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Sweeping progress arc
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 15;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.arc(cx, cy, rad, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct * prog);
+        ctx.stroke();
+
+        // Count-up central value
+        ctx.font = "800 32px 'JetBrains Mono', monospace";
+        ctx.fillStyle = pal.ink;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const rawVal = String(it.value || `${Math.round(pct * 100)}%`);
+        const numMatch = rawVal.match(/^\s*(\d+(?:[.,]\d+)?)\s*(.*)$/);
+        const disp = numMatch ? `${Math.round(parseFloat(numMatch[1]) * prog)}${numMatch[2]}` : rawVal;
+        ctx.fillText(disp.slice(0, 10), cx, cy);
+
+        // Label & note below gauge
+        ctx.font = "800 18px 'Manrope', sans-serif";
+        ctx.fillStyle = active ? col : pal.ink;
+        ctx.textBaseline = "top";
+        this._drawWrapped(ctx, it.label || "", cx, cy + rad + 30, slotW - 36, 22, 1, "center");
+
+        if (it.note) {
+          ctx.font = "500 14px 'Inter', sans-serif";
+          ctx.fillStyle = pal.inkMuted;
+          this._drawWrapped(ctx, it.note, cx, cy + rad + 56, slotW - 36, 19, 2, "center");
+        }
+        ctx.restore();
+      });
+    } else {
+      // Sculptural Proportional Data Bars
+      const startY = hasFormula ? 216 : 154;
+      const rowH = hasFormula ? 84 : 96;
+      const barX = 344;
+      const barW = this.W - 510;
+
+      items.forEach((it, i) => {
+        const y = startY + i * rowH;
+        const pct = LectureMotionEngine.clamp((Number(it.percent) || 68) / 100, 0.14, 1);
+        const prog = LectureMotionEngine.easeOutQuint((p - i * 0.1) / 0.4);
+        const col = accents[i % 4];
+        const active = beat.index % items.length === i;
+
+        ctx.save();
+        ctx.globalAlpha *= LectureMotionEngine.clamp(prog * 1.4);
+        ctx.font = "800 18px 'Manrope', sans-serif";
+        ctx.fillStyle = active ? col : pal.ink;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.fillText(String(it.label || "").slice(0, 24), 48, y + 6);
+        if (it.note) {
+          ctx.font = "500 14px 'Inter', sans-serif";
+          ctx.fillStyle = pal.inkMuted;
+          ctx.fillText(String(it.note).slice(0, 32), 48, y + 32);
+        }
+
+        // Track
+        this._roundRect(ctx, barX, y + 10, barW, 32, 16);
+        ctx.fillStyle = softs[i % 4];
+        ctx.fill();
+
+        // Animated bar fill
+        const fw = Math.max(32, barW * pct * prog);
+        this._roundRect(ctx, barX, y + 10, fw, 32, 16);
+        ctx.fillStyle = col;
+        ctx.fill();
+
+        // Big tabular value right
+        ctx.font = "800 24px 'JetBrains Mono', monospace";
+        ctx.fillStyle = col;
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText(String(it.value || `${Math.round(pct * 100)}%`).slice(0, 12), this.W - 48, y + 26);
+        ctx.restore();
+      });
+    }
+  }
+
+  // =========================================================================
+  // TOOL 7: cause_wave (Dynamic Spline Curve OR Closed Feedback Loop)
+  // =========================================================================
+  _renderCauseWave(ctx, sc, p, beat, pal, t) {
+    this._renderStageHeading(ctx, sc, p, pal, "left");
+    const v = sc.visual || {};
+    const phases = (Array.isArray(v.phases) && v.phases.length
+      ? v.phases
+      : [
+          { label: "Запуск", detail: "Начальный импульс", level: 34, icon: "spark" },
+          { label: "Пик", detail: "Максимальный эффект", level: 88, icon: "wave" },
+          { label: "Стабилизация", detail: "Устойчивый баланс", level: 62, icon: "shield" },
+        ]
+    ).slice(0, 4);
+
+    const accents = [pal.burgundy, pal.teal, pal.indigo, pal.amber];
+    const softs = [pal.burgundySoft, pal.tealSoft, pal.indigoSoft, pal.amberSoft];
+
+    if (v.mode === "cycle") {
+      // Closed Kurzgesagt Feedback Loop Ring
+      const cx = this.W / 2;
+      const cy = 342;
+      const rad = 148;
+
+      ctx.save();
+      // Main loop ring
+      ctx.strokeStyle = pal.burgundySoft;
+      ctx.lineWidth = 22;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Animated progress arc + traveling chevron dot
+      ctx.strokeStyle = pal.teal;
+      ctx.lineWidth = 8;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * p);
+      ctx.stroke();
+
+      if (!this.reducedMotion) {
+        const aDot = -Math.PI / 2 + t * 0.8;
+        ctx.fillStyle = pal.amber;
+        ctx.beginPath();
+        ctx.arc(cx + Math.cos(aDot) * rad, cy + Math.sin(aDot) * rad, 8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Center cycle label
+      ctx.font = "800 18px 'Manrope', sans-serif";
+      ctx.fillStyle = pal.burgundy;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      this._drawWrapped(ctx, v.waveLabel || "Цикл процесса", cx, cy - 8, 170, 22, 2, "center");
+
+      // Orbiting Phase Nodes + Outward Callouts
+      phases.forEach((ph, i) => {
+        const ang = -Math.PI / 2 + (i * Math.PI * 2) / phases.length;
+        const nx = cx + Math.cos(ang) * rad;
+        const ny = cy + Math.sin(ang) * rad;
+        const active = beat.index % phases.length === i;
+        const col = accents[i % 4];
+
+        this._withPaperShadow(ctx, pal, active ? 1.4 : 0.8, () => {
+          ctx.fillStyle = active ? col : pal.surface;
+          ctx.beginPath();
+          ctx.arc(nx, ny, active ? 30 : 24, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(nx, ny, active ? 30 : 24, 0, Math.PI * 2);
+        ctx.stroke();
+        this._drawIcon(ctx, ph.icon || "cycle", nx, ny, 20, active ? "#FFFFFF" : col);
+
+        // Outward text
+        const lx = cx + Math.cos(ang) * (rad + 115);
+        const ly = cy + Math.sin(ang) * (rad + 76);
+        const align = Math.cos(ang) > 0.25 ? "left" : Math.cos(ang) < -0.25 ? "right" : "center";
+        ctx.font = "800 17px 'Manrope', sans-serif";
+        ctx.fillStyle = active ? col : pal.ink;
+        ctx.textAlign = align;
+        ctx.textBaseline = "top";
+        ctx.fillText(String(ph.label || "").slice(0, 22), lx, ly - 18);
+        if (ph.detail) {
+          ctx.font = "500 14px 'Inter', sans-serif";
+          ctx.fillStyle = pal.inkMuted;
+          ctx.fillText(String(ph.detail).slice(0, 32), lx, ly + 6);
+        }
+      });
+      ctx.restore();
+      return;
+    }
+
+    // WAVE MODE: Sweeping Filled Spline Curve + Riding Glowing Tracer + Phase Pins
+    const x0 = 92;
+    const x1 = this.W - 92;
+    const baseY = 486;
+    const topY = 176;
+    const spanX = x1 - x0;
+
+    // Build smooth anchor points from phases
+    const wavePts = phases.map((ph, i) => {
+      const ratio = phases.length === 1 ? 0.5 : i / (phases.length - 1);
+      const lvl = LectureMotionEngine.clamp((Number(ph.level) || 55) / 100, 0.18, 0.96);
+      return {
+        x: x0 + 60 + ratio * (spanX - 120),
+        y: baseY - lvl * (baseY - topY),
+        ph,
+      };
+    });
+
+    ctx.save();
+    // Baseline + subtle horizontal ticks
+    ctx.strokeStyle = pal.surfaceStroke;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x0, baseY);
+    ctx.lineTo(x1, baseY);
+    ctx.stroke();
+
+    // Sample curve function (smooth cosine interpolation between phase levels + gentle wave)
+    const sampleY = (u) => {
+      const scaled = u * (wavePts.length - 1);
+      const i0 = Math.min(wavePts.length - 2, Math.floor(scaled));
+      const f = scaled - i0;
+      const smoothF = (1 - Math.cos(f * Math.PI)) * 0.5;
+      const base = LectureMotionEngine.lerp(wavePts[i0].y, wavePts[i0 + 1].y, smoothF);
+      const ripple = this.reducedMotion ? 0 : Math.sin(u * Math.PI * 6 + t * 2.2) * 5;
+      return base + ripple;
+    };
+
+    const drawLimit = LectureMotionEngine.clamp(p * 1.15);
+    const steps = 80;
+    const maxStep = Math.max(2, Math.floor(steps * drawLimit));
+
+    // Area fill beneath curve
+    const areaG = ctx.createLinearGradient(0, topY, 0, baseY);
+    areaG.addColorStop(0, pal.isDark ? "rgba(45,212,191,0.34)" : "rgba(15,118,110,0.22)");
+    areaG.addColorStop(1, "rgba(15,118,110,0.01)");
+    ctx.beginPath();
+    ctx.moveTo(wavePts[0].x, baseY);
+    for (let s = 0; s <= maxStep; s++) {
+      const u = s / steps;
+      const px = LectureMotionEngine.lerp(wavePts[0].x, wavePts[wavePts.length - 1].x, u);
+      ctx.lineTo(px, sampleY(u));
+    }
+    const endX = LectureMotionEngine.lerp(wavePts[0].x, wavePts[wavePts.length - 1].x, maxStep / steps);
+    ctx.lineTo(endX, baseY);
+    ctx.closePath();
+    ctx.fillStyle = areaG;
+    ctx.fill();
+
+    // Crisp curve stroke
+    const strokeG = ctx.createLinearGradient(wavePts[0].x, 0, wavePts[wavePts.length - 1].x, 0);
+    strokeG.addColorStop(0, pal.burgundy);
+    strokeG.addColorStop(0.55, pal.teal);
+    strokeG.addColorStop(1, pal.indigo);
+    ctx.strokeStyle = strokeG;
+    ctx.lineWidth = 5;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    for (let s = 0; s <= maxStep; s++) {
+      const u = s / steps;
+      const px = LectureMotionEngine.lerp(wavePts[0].x, wavePts[wavePts.length - 1].x, u);
+      const py = sampleY(u);
+      if (s === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+
+    // Glowing Tracer Dot riding the wave tip
+    const tipU = maxStep / steps;
+    const tipX = LectureMotionEngine.lerp(wavePts[0].x, wavePts[wavePts.length - 1].x, tipU);
+    const tipY = sampleY(tipU);
+    ctx.fillStyle = pal.amberSoft;
+    ctx.beginPath();
+    ctx.arc(tipX, tipY, 15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = pal.amber;
+    ctx.beginPath();
+    ctx.arc(tipX, tipY, 7.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Phase Pin Markers
+    wavePts.forEach((wp, i) => {
+      const threshold = i / Math.max(1, wavePts.length - 1);
+      const vis = LectureMotionEngine.easeOutCubic((drawLimit - threshold * 0.85) / 0.2);
+      if (vis <= 0.02) return;
+      const active = beat.index % wavePts.length === i;
+      const col = accents[i % 4];
+
+      ctx.save();
+      ctx.globalAlpha *= vis;
+      // Dashed drop stem
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(wp.x, wp.y);
+      ctx.lineTo(wp.x, baseY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Pin node
+      ctx.fillStyle = active ? col : pal.surface;
+      ctx.beginPath();
+      ctx.arc(wp.x, wp.y, active ? 11 : 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      // Label above pin (clamped cleanly inside safe zone)
+      const labelY = Math.max(126, wp.y - 64);
+      ctx.font = "800 17px 'Manrope', sans-serif";
+      ctx.fillStyle = active ? col : pal.ink;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillText(String(wp.ph.label || "").slice(0, 22), wp.x, labelY);
+      if (wp.ph.detail) {
+        ctx.font = "500 13.5px 'Inter', sans-serif";
+        ctx.fillStyle = pal.inkSecondary;
+        this._drawWrapped(ctx, wp.ph.detail, wp.x, labelY + 22, 230, 18, 2, "center");
+      }
+      ctx.restore();
+    });
+
+    // Wave legend pill top-right
+    if (v.waveLabel) {
+      ctx.font = "700 13px 'JetBrains Mono', monospace";
+      const wl = String(v.waveLabel).slice(0, 32);
+      const ww = ctx.measureText(wl).width + 26;
+      this._roundRect(ctx, x1 - ww, 72, ww, 30, 15);
+      ctx.fillStyle = pal.tealSoft;
+      ctx.fill();
+      ctx.fillStyle = pal.teal;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(wl, x1 - ww / 2, 87);
+    }
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // TOOL 8: synthesis_orbit (Final Visual Exam Map + Vox Highlighter Closing)
+  // =========================================================================
+  _renderSynthesisOrbit(ctx, sc, p, beat, pal) {
+    this._renderStageHeading(ctx, sc, p, pal, "center");
+    const v = sc.visual || {};
+    const items = (Array.isArray(v.takeaways) && v.takeaways.length
+      ? v.takeaways
+      : (sc.beats || []).map((b, i) => ({ label: `Вывод ${i + 1}`, detail: String(b).slice(0, 48), icon: "target" }))
+    ).slice(0, 4);
+
+    const cx = this.W / 2;
+    const cy = 312;
+    const accents = [pal.burgundy, pal.teal, pal.indigo, pal.amber];
+    const softs = [pal.burgundySoft, pal.tealSoft, pal.indigoSoft, pal.amberSoft];
+
+    // Quadrant anchors connected by smooth Bezier arms to central hub
+    const anchors = [
+      { x: 256, y: 218 },
+      { x: 1024, y: 218 },
+      { x: 256, y: 406 },
+      { x: 1024, y: 406 },
+    ];
+
+    const cw = 390;
+    const ch = 122;
+
+    // 1. Connecting Bezier Arms -> anchored strictly to INNER EDGE of each card (never crossing card text!)
+    items.forEach((_, i) => {
+      const a = anchors[i];
+      const enter = LectureMotionEngine.spring((p - 0.1 - i * 0.1) / 0.3);
+      const edgeX = a.x < cx ? a.x + cw / 2 : a.x - cw / 2;
+      const hubEdgeX = a.x < cx ? cx - 64 : cx + 64;
+      ctx.save();
+      ctx.globalAlpha *= LectureMotionEngine.clamp(enter);
+      ctx.strokeStyle = accents[i % 4];
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(hubEdgeX, cy);
+      ctx.bezierCurveTo((hubEdgeX + edgeX) / 2, cy, (hubEdgeX + edgeX) / 2, a.y, edgeX, a.y);
+      ctx.stroke();
+      // Small connection node dot at card border
+      ctx.fillStyle = accents[i % 4];
+      ctx.beginPath();
+      ctx.arc(edgeX, a.y, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    // 2. Central Synthesis Hub
+    const hubE = LectureMotionEngine.spring(p / 0.3);
+    ctx.save();
+    this._withPaperShadow(ctx, pal, 1.4, () => {
+      const g = ctx.createLinearGradient(cx - 70, cy - 70, cx + 70, cy + 70);
+      g.addColorStop(0, pal.burgundy);
+      g.addColorStop(1, pal.teal);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 68 * hubE, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    this._drawIcon(ctx, "target", cx, cy - 16, 28 * hubE, "#FFFFFF");
+    ctx.font = "800 13px 'Manrope', sans-serif";
+    ctx.fillStyle = "#FFFFFF";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    this._drawWrapped(ctx, v.centerLabel || "ИТОГ", cx, cy + 10, 106, 16, 2, "center");
+    ctx.restore();
+
+    // 3. Radial Takeaway Badges
+    items.forEach((it, i) => {
+      const a = anchors[i];
+      const enter = LectureMotionEngine.spring((p - 0.1 - i * 0.1) / 0.3);
+      const col = accents[i % 4];
+      const soft = softs[i % 4];
+      const active = beat.index % items.length === i;
+      const bx = a.x - cw / 2;
+      const by = a.y - ch / 2 + (this.reducedMotion ? 0 : (1 - enter) * 14);
+
+      ctx.save();
+      ctx.globalAlpha *= LectureMotionEngine.clamp(enter);
+      this._withPaperShadow(ctx, pal, active ? 1.4 : 0.8, () => {
+        this._roundRect(ctx, bx, by, cw, ch, 16);
+        ctx.fillStyle = pal.surface;
+        ctx.fill();
+      });
+      this._roundRect(ctx, bx, by, cw, ch, 16);
+      ctx.strokeStyle = active ? col : pal.surfaceStroke;
+      ctx.lineWidth = active ? 2.2 : 1.3;
+      ctx.stroke();
+
+      // Icon disc
+      ctx.fillStyle = soft;
+      ctx.beginPath();
+      ctx.arc(bx + 36, by + 40, 20, 0, Math.PI * 2);
+      ctx.fill();
+      this._drawIcon(ctx, it.icon || "spark", bx + 36, by + 40, 21, col);
+
+      ctx.font = "800 17.5px 'Manrope', sans-serif";
+      ctx.fillStyle = active ? col : pal.ink;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      this._drawWrapped(ctx, it.label || it.title || "", bx + 68, by + 20, cw - 86, 22, 1, "left");
+
+      ctx.font = "500 14.5px 'Inter', sans-serif";
+      ctx.fillStyle = pal.inkSecondary;
+      this._drawWrapped(ctx, it.detail || "", bx + 68, by + 48, cw - 86, 20, 2, "left");
+      ctx.restore();
+    });
+
+    // 4. Closing Exam Rule with Vox Highlighter
+    if (v.closingLine) {
+      const ce = LectureMotionEngine.easeOutCubic((p - 0.5) / 0.25);
+      ctx.save();
+      ctx.globalAlpha *= ce;
+      ctx.font = "800 17.5px 'Manrope', sans-serif";
+      const txt = String(v.closingLine).slice(0, 78);
+      const tw = ctx.measureText(txt).width;
+      this._drawHighlighter(ctx, cx - tw / 2, 514, tw, 28, (p - 0.55) / 0.25, pal.amberMarker);
+      ctx.fillStyle = pal.ink;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(txt, cx, 528);
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // DHH SUBTITLE DOCK (WCAG AAA, M/L/XL Scale, Synchronous Keyword Highlight!)
+  // =========================================================================
   _renderSubtitleDock(ctx, beat, pal) {
     const W = this.W;
     const H = this.H;
-    const dockH = 98;
-    const y = H - dockH - 18;
+    const dockH = 114;
+    const y = H - dockH - 16;
 
     ctx.save();
-    this._roundRect(ctx, 40, y, W - 80, dockH, 16);
-    ctx.fillStyle = pal.captionBg;
-    ctx.fill();
-    ctx.strokeStyle = "rgba(244, 243, 241, 0.14)";
-    ctx.lineWidth = 1.2;
+    this._withPaperShadow(ctx, pal, 1.1, () => {
+      this._roundRect(ctx, 44, y, W - 88, dockH, 16);
+      ctx.fillStyle = pal.captionBg;
+      ctx.fill();
+    });
+    this._roundRect(ctx, 44, y, W - 88, dockH, 16);
+    ctx.strokeStyle = pal.captionBorder;
+    ctx.lineWidth = 1.4;
     ctx.stroke();
 
-    // Subtle beat progress hairline at top of subtitle dock
-    ctx.fillStyle = pal.burgundy;
-    this._roundRect(ctx, 56, y + 10, (W - 112) * beat.progress, 3, 2);
+    // Smooth beat reading progress bar along top edge of dock
+    const progGrad = ctx.createLinearGradient(60, 0, W - 60, 0);
+    progGrad.addColorStop(0, pal.burgundyLight);
+    progGrad.addColorStop(1, pal.captionHighlight);
+    ctx.fillStyle = progGrad;
+    this._roundRect(ctx, 60, y + 10, (W - 120) * beat.progress, 3.5, 2);
     ctx.fill();
 
-    // High-contrast subtitle text centered
-    ctx.font = "600 22px 'Inter', sans-serif";
-    ctx.fillStyle = "#FFFFFF";
+    // 3 subtle beat indicator dots left
+    for (let bi = 0; bi < (beat.total || 3); bi++) {
+      ctx.beginPath();
+      ctx.arc(64 + bi * 12, y + dockH - 16, bi === beat.index ? 3.5 : 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = bi === beat.index ? pal.captionHighlight : "rgba(255,255,255,0.28)";
+      ctx.fill();
+    }
+
+    // Dynamic DHH font scale (M=22px, L=26px, XL=29px)
+    const fontSize = this.subtitleScale === "xl" ? 29 : (this.subtitleScale === "l" ? 25.5 : 22);
+    const lineH = Math.round(fontSize * 1.32);
+    ctx.font = `600 ${fontSize}px 'Inter', sans-serif`;
     ctx.textBaseline = "top";
-    const lines = this._wrapText(ctx, beat.text || "", W - 140, 2);
-    const startY = lines.length === 1 ? y + 40 : y + 26;
-    ctx.textAlign = "center";
-    lines.forEach((ln, idx) => ctx.fillText(ln, W / 2, startY + idx * 30));
+
+    const lines = this._wrapText(ctx, beat.text || "", W - 156, 2);
+    const totalTextH = lines.length * lineH;
+    const startY = y + Math.round((dockH - totalTextH) / 2) + 4;
+    const kw = String(beat.keyword || "").trim();
+    const kwLow = kw.toLowerCase();
+
+    lines.forEach((ln, idx) => {
+      const ly = startY + idx * lineH;
+      const lineW = ctx.measureText(ln).width;
+      const lineStartX = W / 2 - lineW / 2;
+      const lowLn = ln.toLowerCase();
+      const matchIdx = kwLow.length >= 3 ? lowLn.indexOf(kwLow) : -1;
+
+      if (matchIdx !== -1) {
+        const before = ln.slice(0, matchIdx);
+        const match = ln.slice(matchIdx, matchIdx + kw.length);
+        const after = ln.slice(matchIdx + kw.length);
+        const wBefore = ctx.measureText(before).width;
+        const wMatch = ctx.measureText(match).width;
+
+        ctx.textAlign = "left";
+        ctx.fillStyle = pal.captionInk;
+        ctx.fillText(before, lineStartX, ly);
+
+        // Synchronous warm amber keyword highlight + soft underline
+        ctx.fillStyle = pal.captionHighlight;
+        ctx.fillText(match, lineStartX + wBefore, ly);
+        ctx.fillStyle = "rgba(253, 230, 138, 0.45)";
+        ctx.fillRect(lineStartX + wBefore, ly + fontSize + 2, wMatch, 2.5);
+
+        ctx.fillStyle = pal.captionInk;
+        ctx.fillText(after, lineStartX + wBefore + wMatch, ly);
+      } else {
+        ctx.textAlign = "center";
+        ctx.fillStyle = pal.captionInk;
+        ctx.fillText(ln, W / 2, ly);
+      }
+    });
     ctx.restore();
   }
 
@@ -1031,7 +2425,7 @@ window.LectureMotionEngine = class LectureMotionEngine {
     const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9,opus")
       ? "video/webm;codecs=vp9,opus"
       : "video/webm";
-    const recorder = new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: 3500000 });
+    const recorder = new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: 3800000 });
     const chunks = [];
     recorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) chunks.push(e.data);

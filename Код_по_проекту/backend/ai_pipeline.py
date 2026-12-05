@@ -27,6 +27,16 @@ LANG_LABELS = {
 }
 
 VALID_TEMPLATES = {
+    # v3 Procedural Visual Explainer Tools
+    "hook_spotlight",
+    "mechanism_flow",
+    "anatomy_cutaway",
+    "spatial_constellation",
+    "versus_balance",
+    "dynamic_scale",
+    "cause_wave",
+    "synthesis_orbit",
+    # Backward compatibility with saved v2 history records
     "title_thesis",
     "step_flow",
     "comparison_split",
@@ -34,6 +44,38 @@ VALID_TEMPLATES = {
     "architecture_layers",
     "summary_takeaways",
 }
+
+LEGACY_TO_V3_TEMPLATE = {
+    "title_thesis": "hook_spotlight",
+    "step_flow": "mechanism_flow",
+    "comparison_split": "versus_balance",
+    "metric_chart": "dynamic_scale",
+    "architecture_layers": "anatomy_cutaway",
+    "summary_takeaways": "synthesis_orbit",
+}
+
+VALID_ICONS = {
+    "token", "brain", "network", "wave", "shield", "gear", "chart", "layers",
+    "spark", "scale", "cycle", "target", "doc", "code", "atom", "building",
+}
+
+
+def _extract_highlight_keyword(beat, glossary_terms):
+    b_str = str(beat or "").strip()
+    if not b_str:
+        return ""
+    b_low = b_str.lower()
+    for term in glossary_terms:
+        t = str(term or "").strip()
+        if len(t) >= 3 and t.lower() in b_low:
+            idx = b_low.find(t.lower())
+            return b_str[idx : idx + len(t)]
+    # Fallback: pick longest meaningful content word (>=5 chars)
+    words = re.findall(r"[A-Za-zА-Яа-яЁёӘәІіҢңҒғҮүҰұҚқӨөҺһ0-9-]{5,}", b_str)
+    if words:
+        words.sort(key=len, reverse=True)
+        return words[0]
+    return ""
 
 
 def load_skill_prompt(filename, target_lang="ru"):
@@ -235,8 +277,14 @@ def _clip_word_safe(text, limit=92):
     s = re.sub(r"\s+", " ", str(text or "")).strip()
     if len(s) <= limit:
         return s
-    cut = s[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-–—")
-    return (cut if len(cut) >= 24 else s[:limit].rstrip()) + "…"
+    if " / " in s:
+        first = s.split(" / ", 1)[0].strip()
+        if len(first) >= 3:
+            if len(first) <= limit:
+                return first
+            s = first
+    cut = s[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-–—/")
+    return (cut if len(cut) >= 10 else s[:limit].rstrip()) + "…"
 
 
 def _strip_slide_markers(text):
@@ -339,21 +387,51 @@ def _normalize_package(course_title_hint, output_lang, kg, notes_mm, video_out, 
         "branches": mm_branches[:6],
     }
 
-    # Video Scenes (Motion Graphics v2)
+    # Video Scenes (Motion Graphics v3 — 8 Procedural Visual Explainer Tools)
     scenes = []
-    template_cycle = ["title_thesis", "step_flow", "comparison_split", "metric_chart", "architecture_layers", "summary_takeaways"]
+    glossary_terms = [g["term"] for g in glossary]
+    template_cycle = [
+        "hook_spotlight",
+        "mechanism_flow",
+        "spatial_constellation",
+        "anatomy_cutaway",
+        "versus_balance",
+        "synthesis_orbit",
+    ]
     raw_scenes = video_out.get("scenes") if isinstance(video_out.get("scenes"), list) else []
+    total_raw = min(6, len(raw_scenes))
     for s_idx, sc in enumerate(raw_scenes[:6]):
         if not isinstance(sc, dict):
             continue
-        tpl = str(sc.get("template") or template_cycle[s_idx % len(template_cycle)]).strip()
+        raw_tpl = str(sc.get("template") or "").strip()
+        tpl = LEGACY_TO_V3_TEMPLATE.get(raw_tpl, raw_tpl)
         if tpl not in VALID_TEMPLATES:
-            tpl = template_cycle[s_idx % len(template_cycle)]
+            if s_idx == 0:
+                tpl = "hook_spotlight"
+            elif s_idx == total_raw - 1 and total_raw >= 3:
+                tpl = "synthesis_orbit"
+            else:
+                tpl = template_cycle[s_idx % len(template_cycle)]
+
         beats = [str(b).strip() for b in (sc.get("beats") or []) if str(b).strip()][:3]
         narration = str(sc.get("narration") or " ".join(beats)).strip()
         if not beats and narration:
             parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", narration) if p.strip()]
-            beats = parts[:3] or [narration[:95]]
+            beats = parts[:3] or [narration[:85]]
+
+        # Normalize per-beat highlightKeywords (synchronized caption <-> visual anchor for DHH learners)
+        raw_kws = sc.get("highlightKeywords") if isinstance(sc.get("highlightKeywords"), list) else []
+        hl_keywords = []
+        for bi, bt in enumerate(beats):
+            kw = str(raw_kws[bi]).strip() if bi < len(raw_kws) and raw_kws[bi] else ""
+            if not kw or kw.lower() not in bt.lower():
+                kw = _extract_highlight_keyword(bt, glossary_terms)
+            hl_keywords.append(kw)
+
+        vis = sc.get("visual") if isinstance(sc.get("visual"), dict) else {}
+        if vis.get("coreIcon") and vis["coreIcon"] not in VALID_ICONS:
+            vis["coreIcon"] = "spark"
+
         dur_est = round(max(9.0, min(20.0, len(narration) / 13.0 + 1.4)), 1)
         scenes.append({
             "id": str(sc.get("id") or f"scene_{s_idx+1}"),
@@ -362,10 +440,11 @@ def _normalize_package(course_title_hint, output_lang, kg, notes_mm, video_out, 
             "kicker": _strip_slide_markers(sc.get("kicker") or (course_title.split()[0] if course_title else "ТЕМА")),
             "title": _strip_slide_markers(sc.get("title") or f"Часть {s_idx+1}"),
             "beats": beats,
+            "highlightKeywords": hl_keywords,
             "narration": narration,
             "caption": narration,
             "durationSec": dur_est,
-            "visual": sc.get("visual") if isinstance(sc.get("visual"), dict) else {},
+            "visual": vis,
         })
 
     # Link sections to scene indices
@@ -402,7 +481,7 @@ def _normalize_package(course_title_hint, output_lang, kg, notes_mm, video_out, 
         })
 
     return {
-        "version": 2,
+        "version": 3,
         "courseTitle": course_title,
         "domain": domain,
         "outputLang": lang,
@@ -540,51 +619,111 @@ def _build_local_fallback_package(course_title, lecture_text, glossary_text, out
         },
     }
 
-    # Build 4-6 varied Motion Graphics v2 scenes
-    tpl_order = ["title_thesis", "step_flow", "comparison_split", "metric_chart", "architecture_layers", "summary_takeaways"]
+    # Build 4-6 varied Motion Graphics v3 visual explainer scenes
+    tpl_order = [
+        "hook_spotlight",
+        "mechanism_flow",
+        "spatial_constellation",
+        "anatomy_cutaway",
+        "versus_balance",
+        "cause_wave",
+    ]
+    icon_cycle = ["brain", "token", "network", "layers", "shield", "wave", "chart", "target"]
+    g_terms = [g["term"] for g in glossary]
     scenes = []
     for i, s in enumerate(sections[:5]):
-        tpl = tpl_order[i % (len(tpl_order) - 1)]
+        tpl = tpl_order[i % len(tpl_order)]
         facts = s["coreFacts"]
-        beats = [_clip_word_safe(f, 92) for f in (facts[:3] if len(facts) >= 3 else (facts + [s["title"]])[:3])]
+        beats = [_clip_word_safe(f, 82) for f in (facts[:3] if len(facts) >= 3 else (facts + [s["title"]])[:3])]
         narration = " ".join(beats)
         visual = {}
-        if tpl == "title_thesis":
+        if tpl == "hook_spotlight":
             visual = {
-                "thesis": facts[0] if facts else s["title"],
-                "tags": [g["term"] for g in glossary[:3]] or [s["title"]],
-            }
-        elif tpl == "step_flow":
-            visual = {
-                "steps": [
-                    {"title": f"Этап {k+1}", "detail": f[:64], "badge": s["metrics"][k] if k < len(s["metrics"]) else ""}
-                    for k, f in enumerate((facts or [s["title"]])[:3])
-                ]
-            }
-        elif tpl == "comparison_split":
-            visual = {
-                "comparison": {
-                    "leftTitle": "Без системного подхода",
-                    "leftItems": [facts[0][:56] if facts else "Повышенный риск ошибок", "Неравномерная нагрузка"],
-                    "rightTitle": "Решение из лекции",
-                    "rightItems": [facts[-1][:56] if facts else s["title"], "Устойчивый предсказуемый результат"],
-                    "verdict": s["title"],
-                }
-            }
-        elif tpl == "metric_chart":
-            visual = {
-                "metrics": [
-                    {"label": f"Параметр {k+1}", "displayValue": m, "percent": min(95, 40 + k * 20), "note": s["title"][:36]}
-                    for k, m in enumerate((s["metrics"] or ["75%", "60%", "90%"])[:3])
+                "highlightPhrase": (g_terms[0] if g_terms else s["title"].split()[0]),
+                "coreLabel": _clip_word_safe(s["title"], 22),
+                "coreIcon": "brain",
+                "orbitNodes": [
+                    {"label": _clip_word_safe(g["term"], 20), "sub": _clip_word_safe(g["plain"], 32), "icon": icon_cycle[k % len(icon_cycle)]}
+                    for k, g in enumerate(glossary[:3])
+                ] or [
+                    {"label": "Основа", "sub": _clip_word_safe(s["title"], 28), "icon": "spark"},
+                    {"label": "Механизм", "sub": "Принцип действия", "icon": "gear"},
+                    {"label": "Результат", "sub": "Применение на практике", "icon": "target"},
                 ],
-                "formula": s["title"],
+            }
+        elif tpl == "mechanism_flow":
+            visual = {
+                "inputLabel": "Входные данные",
+                "outputLabel": "Готовый результат",
+                "packetLabel": _clip_word_safe(g_terms[i % len(g_terms)] if g_terms else "Импульс", 14),
+                "stages": [
+                    {
+                        "label": f"Шаг {k+1}",
+                        "action": _clip_word_safe(f, 38),
+                        "icon": icon_cycle[(k + 1) % len(icon_cycle)],
+                        "metric": s["metrics"][k] if k < len(s["metrics"]) else "",
+                    }
+                    for k, f in enumerate((facts or [s["title"]])[:3])
+                ],
+            }
+        elif tpl == "spatial_constellation":
+            base_nodes = glossary[:5] if len(glossary) >= 3 else [{"term": s["title"][:18], "plain": ""}]
+            coords = [(24, 34), (50, 26), (76, 38), (34, 68), (68, 66)]
+            nodes = [
+                {
+                    "label": _clip_word_safe(g["term"], 20),
+                    "group": k % 3,
+                    "x": coords[k % len(coords)][0],
+                    "y": coords[k % len(coords)][1],
+                    "size": 3 if k == 0 else 2,
+                }
+                for k, g in enumerate(base_nodes)
+            ]
+            while len(nodes) < 4:
+                k = len(nodes)
+                nodes.append({"label": f"Узел {k+1}", "group": k % 3, "x": coords[k][0], "y": coords[k][1], "size": 2})
+            visual = {
+                "axisX": "Контекст",
+                "axisY": "Связь смыслов",
+                "nodes": nodes,
+                "links": [
+                    {"from": 0, "to": 1, "weight": 0.92, "label": "высокая"},
+                    {"from": 1, "to": 2, "weight": 0.78, "label": ""},
+                    {"from": 0, "to": 3, "weight": 0.65, "label": ""},
+                    {"from": 2, "to": min(3, len(nodes) - 1), "weight": 0.55, "label": ""},
+                ],
+            }
+        elif tpl == "anatomy_cutaway":
+            zones = ["core", "middle", "outer", "risk"]
+            visual = {
+                "coreLabel": _clip_word_safe(s["title"], 20),
+                "coreIcon": "layers",
+                "cutawayMode": "concentric",
+                "parts": [
+                    {"label": _clip_word_safe(f.split("—")[0], 22), "role": _clip_word_safe(f, 42), "zone": zones[k % len(zones)], "icon": icon_cycle[k % len(icon_cycle)]}
+                    for k, f in enumerate((facts or [s["title"]])[:3])
+                ],
+            }
+        elif tpl == "versus_balance":
+            visual = {
+                "leftTitle": "Без метода",
+                "leftIcon": "shield",
+                "leftPoints": [_clip_word_safe(facts[0] if facts else "Риск потери смысла", 40), "Разрозненные данные"],
+                "leftScore": 36,
+                "rightTitle": "Подход лекции",
+                "rightIcon": "spark",
+                "rightPoints": [_clip_word_safe(facts[-1] if facts else s["title"], 40), "Точный системный результат"],
+                "rightScore": 88,
+                "verdict": _clip_word_safe(s["title"], 52),
             }
         else:
             visual = {
-                "layers": [
-                    {"title": f"Уровень {k+1}", "detail": f[:64], "accent": k == 0}
+                "mode": "wave",
+                "waveLabel": _clip_word_safe(s["title"], 32),
+                "phases": [
+                    {"label": f"Фаза {k+1}", "detail": _clip_word_safe(f, 36), "level": min(92, 35 + k * 24), "icon": "wave"}
                     for k, f in enumerate((facts or [s["title"]])[:3])
-                ]
+                ],
             }
         scenes.append({
             "id": f"scene_{i+1}",
@@ -593,21 +732,28 @@ def _build_local_fallback_package(course_title, lecture_text, glossary_text, out
             "kicker": "КЛЮЧЕВАЯ ТЕМА",
             "title": s["title"],
             "beats": beats,
+            "highlightKeywords": [_extract_highlight_keyword(bt, g_terms) for bt in beats],
             "narration": narration,
             "visual": visual,
         })
 
-    # Add summary scene
+    # Final synthesis scene
     scenes.append({
         "id": f"scene_{len(scenes)+1}",
         "sectionId": sections[-1]["id"] if sections else "sec_1",
-        "template": "summary_takeaways",
+        "template": "synthesis_orbit",
         "kicker": "ИТОГИ ЛЕКЦИИ",
         "title": "Главное для экзамена",
-        "beats": [s["title"][:85] + "." for s in sections[:3]],
+        "beats": [_clip_word_safe(s["title"] + ".", 78) for s in sections[:3]],
+        "highlightKeywords": [_extract_highlight_keyword(s["title"], g_terms) for s in sections[:3]],
         "narration": "Подведём итог. " + " ".join(s["title"] + "." for s in sections[:3]),
         "visual": {
-            "takeaways": [{"title": s["title"][:44], "detail": (s["coreFacts"][0] if s["coreFacts"] else "")[:75]} for s in sections[:4]]
+            "centerLabel": _clip_word_safe(kg["courseTitle"], 20),
+            "takeaways": [
+                {"label": _clip_word_safe(s["title"], 26), "detail": _clip_word_safe(s["coreFacts"][0] if s["coreFacts"] else "", 48), "icon": icon_cycle[k % len(icon_cycle)]}
+                for k, s in enumerate(sections[:4])
+            ],
+            "closingLine": _clip_word_safe(notes_mm["notes"]["tldr"], 72),
         },
     })
 
@@ -703,7 +849,7 @@ async def _generate_package_async(course_title, lecture_text, glossary_text="", 
 
 
 def compute_content_hash(course_title, lecture_text, glossary_text, output_lang):
-    raw = f"v2::{output_lang}::{str(course_title or '').strip()}::{str(glossary_text or '').strip()}::{str(lecture_text or '').strip()}"
+    raw = f"v3::{output_lang}::{str(course_title or '').strip()}::{str(glossary_text or '').strip()}::{str(lecture_text or '').strip()}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 

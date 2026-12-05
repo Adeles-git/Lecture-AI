@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <meta name="theme-color" content="#f4f3f1" />
+  <meta name="theme-color" content="#f7f6f3" />
   <link rel="manifest" href="/manifest.json" />
   <title>Lecture AI — Конспект, Mind Map, тест и 2D-видео по лекции</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -14,7 +14,7 @@
   <link rel="stylesheet" href="css/styles.css" />
 </head>
 <body>
-  <!-- ВЕРХНЯЯ ПАНЕЛЬ (Editorial Burgundy & Warm Slate) -->
+  <!-- ВЕРХНЯЯ ПАНЕЛЬ (Warm Alabaster Glass — Cursor × Linear × Cal.com) -->
   <header class="topbar no-print" role="banner">
     <div class="topbar-inner">
       <div class="brand-group">
@@ -36,11 +36,13 @@
           Новая лекция
         </button>
 
-        <div class="a11y-group" role="group" aria-label="Размер шрифта и контраст">
+        <div class="a11y-group" role="group" aria-label="Настройки чтения и комфорта">
           <button type="button" class="btn-chip active" id="btnFontNormal" title="Обычный шрифт">A</button>
           <button type="button" class="btn-chip" id="btnFontLarge" title="Крупный шрифт">A+</button>
           <button type="button" class="btn-chip" id="btnFontXLarge" title="Очень крупный шрифт">A++</button>
-          <button type="button" class="btn-chip" id="btnContrast" title="Высокий контраст">Контраст</button>
+          <span class="a11y-sep" aria-hidden="true"></span>
+          <button type="button" class="btn-chip" id="btnContrast" title="Режим высокого контраста (WCAG AAA)">Контраст</button>
+          <button type="button" class="btn-chip" id="btnReducedMotion" title="Спокойный режим: отключить декоративные анимации">Спокойный</button>
         </div>
 
         <button type="button" class="quota-pill" id="btnOpenBillingTop" title="Баланс генераций и пакеты">
@@ -83,20 +85,6 @@
       </div>
     </div>
   </header>
-
-  <!-- Понятная 3-шаговая полоса-подсказка -->
-  <div class="onboarding-strip no-print" id="onboardingStrip">
-    <div class="onboarding-inner">
-      <div class="onboarding-steps">
-        <span class="onb-step"><span class="onb-num">1</span> Загрузите презентацию или текст</span>
-        <span class="onb-arrow">→</span>
-        <span class="onb-step"><span class="onb-num">2</span> Выберите язык и нажмите «Создать»</span>
-        <span class="onb-arrow">→</span>
-        <span class="onb-step"><span class="onb-num">3</span> Получите 2D-видео, конспект, Mind Map и тест</span>
-      </div>
-      <button type="button" class="btn-close-sm" id="btnHideOnboarding" title="Скрыть подсказку" aria-label="Скрыть подсказку">✕</button>
-    </div>
-  </div>
 
   <!-- Стек уведомлений -->
   <div class="toast-stack no-print" id="toastStack" aria-live="polite">
@@ -192,7 +180,7 @@
         <div class="history-list" id="historyList"></div>
       </div>
 
-      <!-- Нижняя панель запуска (без лишних технических галочек) -->
+      <!-- Нижняя панель запуска -->
       <div class="sidebar-footer">
         <div class="output-lang-box">
           <div class="output-lang-label">Язык результата</div>
@@ -215,29 +203,122 @@
 
     <!-- ПРАВАЯ ГЛАВНАЯ СЦЕНА -->
     <section class="stage-main" id="resultsSection" aria-label="Результаты обработки лекции">
-      <!-- Стартовый экран -->
+      <!-- Стартовый экран (NotebookLM Convergence Flow + Canva Color-Coded Bento + Cal.com Inline Chips) -->
       <div class="empty-state-card" id="emptyStateStage">
-        <span class="hero-kicker">LECTURE AI · ПРОФЕССИОНАЛЬНЫЙ РАЗБОР</span>
-        <h2>Превратите любую лекцию в понятный конспект, схему, тест и 2D-видео</h2>
-        <p>Загрузите презентацию PPTX, PDF, DOCX или вставьте текст слева, выберите язык результата и нажмите <strong>«Создать учебный пакет»</strong>.</p>
-        <div class="empty-features-row">
-          <div class="empty-feat"><strong>Motion-видео</strong><span>Инфографика и единый живой голос</span></div>
-          <div class="empty-feat"><strong>Структурный конспект</strong><span>Суть, тезисы, шпаргалка и словарь</span></div>
-          <div class="empty-feat"><strong>Mind Map</strong><span>Карта понятий на весь экран</span></div>
-          <div class="empty-feat"><strong>Умный тест</strong><span>Экзаменационные вопросы и разбор</span></div>
+        <span class="hero-kicker">LECTURE AI · ВИЗУАЛЬНОЕ ОБУЧЕНИЕ</span>
+        <h2 class="hero-headline">
+          Превратите <span class="inline-chip chip-doc">PPTX / PDF</span> или <span class="inline-chip chip-speech">живую речь</span> в наглядное 2D-видео, конспект, Mind Map и тест
+        </h2>
+        <p class="hero-lead">
+          Создано с заботой о комфорте глаз и восприятии слабослышащих студентов: <span>чёткие субтитры с подсветкой терминов, наглядные схемы и ровный единый голос.</span>
+        </p>
+
+        <!-- Лёгкая SVG-схема сходимости (вдохновлена NotebookLM, 100% GPU, паузируется в Спокойном режиме) -->
+        <div class="convergence-visual" aria-hidden="true">
+          <svg viewBox="0 0 760 116" fill="none" xmlns="http://www.w3.org/2000/svg" class="convergence-svg">
+            <!-- Left source pills -->
+            <rect x="6" y="8" width="136" height="28" rx="14" class="conv-node" />
+            <text x="74" y="26" text-anchor="middle" class="conv-text">Презентация PPTX</text>
+
+            <rect x="6" y="44" width="136" height="28" rx="14" class="conv-node" />
+            <text x="74" y="62" text-anchor="middle" class="conv-text">Конспект / PDF</text>
+
+            <rect x="6" y="80" width="136" height="28" rx="14" class="conv-node" />
+            <text x="74" y="98" text-anchor="middle" class="conv-text">Живая речь</text>
+
+            <!-- Smooth Bezier paths into center hub -->
+            <path d="M142 22 C 218 22, 232 58, 304 58" class="conv-path" />
+            <path d="M142 58 L 304 58" class="conv-path" />
+            <path d="M142 94 C 218 94, 232 58, 304 58" class="conv-path" />
+
+            <!-- Animated flow overlays (disabled in reduced-motion) -->
+            <path d="M142 22 C 218 22, 232 58, 304 58" class="conv-flow conv-flow-1" />
+            <path d="M142 58 L 304 58" class="conv-flow conv-flow-2" />
+            <path d="M142 94 C 218 94, 232 58, 304 58" class="conv-flow conv-flow-3" />
+
+            <!-- Center Lecture AI synthesis hub -->
+            <rect x="304" y="34" width="152" height="48" rx="24" class="conv-hub" />
+            <text x="380" y="63" text-anchor="middle" class="conv-hub-text">Lecture AI</text>
+
+            <!-- Outgoing paths to 4 visual outputs -->
+            <path d="M456 58 C 528 58, 542 16, 616 16" class="conv-path" />
+            <path d="M456 58 C 528 58, 542 44, 616 44" class="conv-path" />
+            <path d="M456 58 C 528 58, 542 72, 616 72" class="conv-path" />
+            <path d="M456 58 C 528 58, 542 100, 616 100" class="conv-path" />
+
+            <path d="M456 58 C 528 58, 542 16, 616 16" class="conv-flow conv-flow-out-1" />
+            <path d="M456 58 C 528 58, 542 44, 616 44" class="conv-flow conv-flow-out-2" />
+            <path d="M456 58 C 528 58, 542 72, 616 72" class="conv-flow conv-flow-out-3" />
+            <path d="M456 58 C 528 58, 542 100, 616 100" class="conv-flow conv-flow-out-4" />
+
+            <!-- Right output badges -->
+            <rect x="616" y="4" width="138" height="24" rx="12" class="conv-out out-burg" />
+            <text x="685" y="20" text-anchor="middle" class="conv-out-text">2D-видеоурок</text>
+
+            <rect x="616" y="32" width="138" height="24" rx="12" class="conv-out out-teal" />
+            <text x="685" y="48" text-anchor="middle" class="conv-out-text">Конспект + словарь</text>
+
+            <rect x="616" y="60" width="138" height="24" rx="12" class="conv-out out-indigo" />
+            <text x="685" y="76" text-anchor="middle" class="conv-out-text">Mind Map схема</text>
+
+            <rect x="616" y="88" width="138" height="24" rx="12" class="conv-out out-amber" />
+            <text x="685" y="104" text-anchor="middle" class="conv-out-text">Экзамен-тест</text>
+          </svg>
         </div>
+
+        <!-- 4 цветокодированные Bento-карточки (Canva × Cursor) -->
+        <div class="empty-features-row">
+          <div class="empty-feat feat-burg">
+            <span class="feat-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            </span>
+            <strong>Наглядное 2D-видео</strong>
+            <span>8 визуальных схем-метафор, маркер сути и субтитры с подсветкой</span>
+          </div>
+          <div class="empty-feat feat-teal">
+            <span class="feat-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            </span>
+            <strong>Структурный конспект</strong>
+            <span>Суть лекции, ключевые тезисы, шпаргалка и интерактивный словарь</span>
+          </div>
+          <div class="empty-feat feat-indigo">
+            <span class="feat-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/><line x1="10.5" y1="7.5" x2="6.5" y2="16.5"/><line x1="13.5" y1="7.5" x2="17.5" y2="16.5"/></svg>
+            </span>
+            <strong>Mind Map</strong>
+            <span>Полноэкранная карта понятий со связями и быстрым переходом к сцене</span>
+          </div>
+          <div class="empty-feat feat-amber">
+            <span class="feat-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+            </span>
+            <strong>Умный тест</strong>
+            <span>Экзаменационные вопросы с мгновенным разбором прямо на месте</span>
+          </div>
+        </div>
+
+        <!-- Компактная 3-шаговая полоса прямо в карточке (Shopify hairline stepper) -->
+        <div class="hero-quick-steps">
+          <span><b class="mono-num">01</b> Загрузите файл или текст слева</span>
+          <span class="qs-dot">·</span>
+          <span><b class="mono-num">02</b> Выберите язык результата</span>
+          <span class="qs-dot">·</span>
+          <span><b class="mono-num">03</b> Нажмите «Создать учебный пакет»</span>
+        </div>
+
         <div class="empty-cta-row">
           <button type="button" class="btn-outline" id="btnEmptyTryPreset">Попробовать готовый пример</button>
         </div>
       </div>
 
-      <!-- Экран прогресса генерации (до 100% готовности видео + аудио -> 0 остановок при просмотре) -->
+      <!-- Экран прогресса генерации (Shopify 01-04 Hairline Stepper + Cursor Status Log) -->
       <div class="gen-stage-card hidden no-print" id="generationProgressStage" role="region" aria-live="polite">
         <div class="gen-stage-surface">
           <div class="gen-top-row">
             <span class="gen-status-pill">
               <span class="gen-pulse-dot" aria-hidden="true"></span>
-              <span id="genPhaseBadge">Генерация учебного пакета</span>
+              <span id="genPhaseBadge">Собираем учебный пакет</span>
             </span>
             <span class="gen-eta-pill mono-num" id="genEtaLabel">Подготовка...</span>
           </div>
@@ -246,7 +327,7 @@
             <div class="gen-percent mono-num" id="genPercentValue">0%</div>
             <div class="gen-hero-copy">
               <h2 id="genStageTitle">Анализируем материалы лекции...</h2>
-              <p id="genStageSub">Синтезируем все сцены озвучки заранее, чтобы видео шло плавно без остановок.</p>
+              <p id="genStageSub">Готовим визуальные схемы, конспект и ровную единую озвучку заранее, чтобы просмотр шёл без пауз.</p>
             </div>
           </div>
 
@@ -255,10 +336,22 @@
           </div>
 
           <div class="gen-milestones" id="genMilestones">
-            <div class="gen-step is-active" data-gen-step="1"><span class="gen-step-dot"></span>1. Аналитик и термины</div>
-            <div class="gen-step" data-gen-step="2"><span class="gen-step-dot"></span>2. Конспект, карта и тест</div>
-            <div class="gen-step" data-gen-step="3"><span class="gen-step-dot"></span>3. Режиссёр 2D-видео</div>
-            <div class="gen-step" data-gen-step="4"><span class="gen-step-dot"></span>4. Параллельная озвучка</div>
+            <div class="gen-step is-active" data-gen-step="1">
+              <span class="gen-step-num mono-num">01</span>
+              <span class="gen-step-label">Структура и термины</span>
+            </div>
+            <div class="gen-step" data-gen-step="2">
+              <span class="gen-step-num mono-num">02</span>
+              <span class="gen-step-label">Конспект, карта и тест</span>
+            </div>
+            <div class="gen-step" data-gen-step="3">
+              <span class="gen-step-num mono-num">03</span>
+              <span class="gen-step-label">Визуальная режиссура</span>
+            </div>
+            <div class="gen-step" data-gen-step="4">
+              <span class="gen-step-num mono-num">04</span>
+              <span class="gen-step-label">Единая озвучка</span>
+            </div>
           </div>
 
           <div class="gen-cancel-row">
@@ -267,18 +360,13 @@
         </div>
       </div>
 
-      <!-- Готовый учебный пакет -->
+      <!-- Готовый учебный пакет (ЧИСТАЯ ШАПКА БЕЗ МОДЕЛЕЙ И ТОКЕНОВ!) -->
       <div class="results-content-wrap hidden" id="resultsContentWrap">
         <div class="stage-header">
           <div class="stage-title-col">
             <h2 id="sec2-title">Учебный пакет</h2>
-            <div class="stage-meta-row" id="stageMetaRow">
-              <span class="meta-chip" id="metaModelChip">Gemini Pro</span>
-              <button type="button" class="meta-chip meta-chip-btn" id="btnToggleTokenDetails" title="Показать подробности расхода токенов за эту генерацию">
-                <span id="metaTokensChip">Токены: —</span>
-              </button>
-            </div>
-            <div class="token-details-drawer hidden" id="tokenDetailsDrawer"></div>
+            <!-- Только понятные студенту мета-чипы объёма (никаких ID моделей и токенов!) -->
+            <div class="stage-summary-pills" id="packageSummaryPills"></div>
           </div>
           <div class="stage-actions no-print">
             <button type="button" class="btn-primary-sm" id="btnExportVideoTop">Скачать видео</button>
@@ -297,33 +385,52 @@
           </div>
         </div>
 
-        <!-- 4 вкладки результатов -->
-        <div class="result-tabs no-print" role="tablist">
+        <!-- 4 вкладки результатов со скользящим GPU-индикатором (Linear × Cal.com) -->
+        <div class="result-tabs no-print" id="resultTabsBar" role="tablist">
+          <span class="tab-slider-pill" id="resultTabSlider" aria-hidden="true"></span>
           <button type="button" class="result-tab active" data-tab="animation" role="tab">Видео</button>
           <button type="button" class="result-tab" data-tab="notes" role="tab">Конспект</button>
           <button type="button" class="result-tab" data-tab="mindmap" role="tab">Mind Map</button>
           <button type="button" class="result-tab" data-tab="quiz" role="tab">Тест</button>
         </div>
 
-        <!-- ВКЛАДКА 1: ПОЛНОШИРИННЫЙ ВИДЕОПЛЕЕР (без правой навигации и без выбора голоса!) -->
+        <!-- ВКЛАДКА 1: СВЕТЛЫЙ СТУДИЙНЫЙ ВИДЕОПЛЕЕР (без дубляжа заголовка и перекрытия на паузе!) -->
         <div class="result-panel active" id="tab-animation">
           <div class="player-stage-full">
             <div class="player-column">
               <div class="player-mode-bar no-print">
-                <span class="player-chapter-label" id="activeChapterTitle">Сцена 1</span>
+                <!-- Интерактивные пилюли-главы (без дубляжа заголовка сцены!) -->
+                <div class="player-chapters-strip" id="playerChapterPills" role="navigation" aria-label="Главы видео"></div>
+
                 <div class="player-mode-actions">
-                  <button type="button" class="btn-chip-dark" id="btnToggleTts" title="Включить или выключить озвучку">
+                  <!-- Визуальная волна активности речи для слабослышащих (Slack-inspired) -->
+                  <div class="speech-wave-badge" id="playerSpeechWave" title="Визуальный индикатор речи">
+                    <span class="sw-bar"></span>
+                    <span class="sw-bar"></span>
+                    <span class="sw-bar"></span>
+                    <span class="sw-bar"></span>
+                  </div>
+
+                  <!-- Размер субтитров прямо в плеере (M / L / XL) -->
+                  <div class="sub-scale-switch" id="subtitleScaleGroup" role="group" aria-label="Размер субтитров">
+                    <button type="button" class="btn-sub-scale active" data-sub-scale="m" title="Обычные субтитры">С</button>
+                    <button type="button" class="btn-sub-scale" data-sub-scale="l" title="Крупные субтитры">С+</button>
+                    <button type="button" class="btn-sub-scale" data-sub-scale="xl" title="Очень крупные субтитры">С++</button>
+                  </div>
+
+                  <button type="button" class="btn-chip-studio" id="btnToggleTts" title="Включить или выключить озвучку (клавиша M)">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
                     <span id="btnToggleTtsLabel">Озвучка вкл.</span>
                   </button>
                 </div>
               </div>
 
-              <div class="canvas-wrapper" id="canvasWrapper" title="Нажмите для запуска или паузы (двойной клик — на весь экран)">
-                <canvas id="animationCanvas" width="1280" height="720" aria-label="2D-видеоурок"></canvas>
+              <div class="canvas-wrapper" id="canvasWrapper" title="Клик — запуск или пауза (Пробел) · Двойной клик — на весь экран">
+                <canvas id="animationCanvas" width="1280" height="720" aria-label="Наглядный 2D-видеоурок"></canvas>
+                <!-- До первого старта — чистый центр, при паузе во время просмотра — аккуратно в углу, не закрывает схему! -->
                 <div class="stage-big-play" id="stageBigPlayBtn" aria-hidden="true">
                   <span class="stage-big-play-circle">
-                    <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4"/></svg>
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4"/></svg>
                   </span>
                 </div>
                 <div class="recording-indicator hidden" id="recordingIndicator">
@@ -337,16 +444,16 @@
                 <div class="mobile-caption-text" id="mobileCaptionText">Нажмите Play для запуска видео</div>
               </div>
 
-              <!-- Нижняя панель управления с иконкой Play/Pause и точками-главами на таймлайне -->
+              <!-- Нижняя панель управления -->
               <div class="player-controls no-print">
-                <button type="button" class="btn-player-play" id="btnPlayPause" title="Воспроизвести / Пауза" aria-label="Воспроизвести">
+                <button type="button" class="btn-player-play" id="btnPlayPause" title="Воспроизвести / Пауза (Пробел)" aria-label="Воспроизвести">
                   <svg id="playIconSvg" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
                   <svg id="pauseIconSvg" class="hidden" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
                 </button>
-                <button type="button" class="btn-player-icon" id="btnPrevScene" title="Предыдущая часть" aria-label="Предыдущая часть">
+                <button type="button" class="btn-player-icon" id="btnPrevScene" title="Предыдущая сцена (←)" aria-label="Предыдущая часть">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
                 </button>
-                <button type="button" class="btn-player-icon" id="btnNextScene" title="Следующая часть" aria-label="Следующая часть">
+                <button type="button" class="btn-player-icon" id="btnNextScene" title="Следующая сцена (→)" aria-label="Следующая часть">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
                 </button>
 
@@ -357,7 +464,7 @@
                   </div>
                   <div class="time-labels">
                     <span id="currentTimeLabel" class="mono-num">00:00</span>
-                    <span id="sceneCounterLabel">Часть 1 из 5</span>
+                    <span id="sceneCounterLabel">Сцена 1 из 5</span>
                     <span id="totalTimeLabel" class="mono-num">01:00</span>
                   </div>
                 </div>
@@ -368,7 +475,7 @@
                   <option value="1.25">1.25×</option>
                   <option value="1.5">1.5×</option>
                 </select>
-                <button type="button" class="btn-player-icon" id="btnFullscreen" title="На весь экран" aria-label="На весь экран">
+                <button type="button" class="btn-player-icon" id="btnFullscreen" title="На весь экран (F)" aria-label="На весь экран">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
                 </button>
               </div>
@@ -376,7 +483,7 @@
           </div>
         </div>
 
-        <!-- ВКЛАДКА 2: СТРУКТУРНЫЙ КОНСПЕКТ (БЕЗ «Примера из жизни») -->
+        <!-- ВКЛАДКА 2: СТРУКТУРНЫЙ КОНСПЕКТ -->
         <div class="result-panel" id="tab-notes">
           <div class="notes-toolbar no-print">
             <div class="view-mode-switch">
@@ -401,7 +508,7 @@
           </div>
         </div>
 
-        <!-- ВКЛАДКА 3: MIND MAP НА ВСЮ ОБЛАСТЬ (без номеров слайдов и без постоянной боковой колонки!) -->
+        <!-- ВКЛАДКА 3: MIND MAP НА ВСЮ ОБЛАСТЬ -->
         <div class="result-panel" id="tab-mindmap">
           <div class="mindmap-toolbar no-print">
             <div>
@@ -418,7 +525,6 @@
           </div>
           <div class="mindmap-stage-full" id="mindmapStageFull">
             <div class="mindmap-svg-container" id="mindmapContainer"></div>
-            <!-- Плавающая карточка узла: появляется только по клику и не занимает место у карты -->
             <div class="mindmap-floating-card hidden" id="mindmapFloatingCard" role="dialog" aria-label="Подробности узла">
               <button type="button" class="btn-close-sm mm-float-close" id="btnCloseMmCard" aria-label="Закрыть">✕</button>
               <div id="mindmapFloatingBody"></div>
@@ -426,7 +532,7 @@
           </div>
         </div>
 
-        <!-- ВКЛАДКА 4: ТЕСТ (ответ сразу на месте под кнопкой проверки, без переброса вверх!) -->
+        <!-- ВКЛАДКА 4: ТЕСТ (ответ сразу на месте под кнопкой проверки) -->
         <div class="result-panel" id="tab-quiz">
           <div class="quiz-header">
             <div>
@@ -443,7 +549,6 @@
             <button type="button" class="btn-outline" id="btnResetQuiz">Пройти заново</button>
           </div>
 
-          <!-- Итоговая карточка результата прямо здесь — экран НЕ прыгает вверх! -->
           <div class="quiz-result-inline hidden" id="quizResultInline" aria-live="polite">
             <div class="quiz-result-top">
               <div>
@@ -487,7 +592,7 @@
     </div>
   </div>
 
-  <!-- МОДАЛЬНОЕ ОКНО АВТОРИЗАЦИИ (Email + Пароль и Google OAuth) -->
+  <!-- МОДАЛЬНОЕ ОКНО АВТОРИЗАЦИИ -->
   <div class="modal-backdrop hidden no-print" id="authModal">
     <div class="modal-card modal-sm">
       <div class="sheet-grabber" aria-hidden="true"></div>
@@ -509,7 +614,7 @@
         <span>Продолжить с Google</span>
       </a>
       <div class="auth-google-hint hidden" id="authGoogleHint">
-        Для входа через Google задайте <code>GOOGLE_CLIENT_ID</code> и <code>GOOGLE_CLIENT_SECRET</code> в <code>.env</code>.
+        Вход по почте и паролю доступен прямо сейчас.
       </div>
 
       <div class="auth-divider"><span>или по почте</span></div>
@@ -533,14 +638,14 @@
     </div>
   </div>
 
-  <!-- МОДАЛЬНОЕ ОКНО ТАРИФОВ И БАЛАНСА -->
+  <!-- МОДАЛЬНОЕ ОКНО ТАРИФОВ И БАЛАНСА (без внутреннего технического жаргона!) -->
   <div class="modal-backdrop hidden no-print" id="billingModal">
     <div class="modal-card modal-lg">
       <div class="sheet-grabber" aria-hidden="true"></div>
       <div class="modal-header">
         <div>
           <h2>Тарифы и пакеты генераций</h2>
-          <p>В стоимость уже включены мощная модель Gemini Pro и студийная озвучка Gemini TTS. Кэш одинаковых лекций — бесплатно.</p>
+          <p>В каждый пакет входят 2D-видеоурок с единой озвучкой, структурный конспект, Mind Map и экзаменационный тест. Повторное открытие из истории — бесплатно.</p>
         </div>
         <button type="button" class="btn-close" id="btnCloseBilling" aria-label="Закрыть">✕</button>
       </div>
@@ -550,7 +655,7 @@
             <div class="price-tag">Старт (Free)</div>
             <div class="price-val">0 ₸ <span>/ 5 ген.</span></div>
             <ul class="price-list">
-              <li>5 бесплатных полных генераций</li>
+              <li>5 бесплатных полных разборов</li>
               <li>Видео, конспект, Mind Map, тест</li>
               <li>Повторный просмотр из истории — 0 ₸</li>
             </ul>
@@ -563,9 +668,9 @@
             <div class="price-tag">Пакет «Сессия»</div>
             <div class="price-val">790 ₸ <span>/ 5 ген.</span></div>
             <ul class="price-list">
-              <li>158 ₸ за полную генерацию</li>
+              <li>158 ₸ за полный учебный пакет</li>
               <li>Генерации не сгорают</li>
-              <li>Gemini Pro + студийная озвучка</li>
+              <li>2D-анимация + единая живая озвучка</li>
             </ul>
           </div>
           <button type="button" class="btn-primary-full" data-buy-pack="session_5">Выбрать 790 ₸ (Демо +5)</button>
@@ -575,9 +680,9 @@
             <div class="price-tag">Пакет «Семестр»</div>
             <div class="price-val">1 990 ₸ <span>/ 15 ген.</span></div>
             <ul class="price-list">
-              <li>133 ₸ за полную генерацию</li>
+              <li>133 ₸ за полный учебный пакет</li>
               <li>Хватит на целый семестр</li>
-              <li>Все форматы экспорта</li>
+              <li>Экспорт видео, DOC, PNG и SRT</li>
             </ul>
           </div>
           <button type="button" class="btn-outline-full" data-buy-pack="semester_15">Выбрать 1 990 ₸ (Демо +15)</button>
@@ -651,7 +756,7 @@
     </div>
   </div>
 
-  <!-- МОДАЛЬНОЕ ОКНО ОТЗЫВОВ (КТ 4) -->
+  <!-- МОДАЛЬНОЕ ОКНО ОТЗЫВОВ -->
   <div class="modal-backdrop hidden no-print" id="kt4Modal">
     <div class="modal-card modal-lg">
       <div class="sheet-grabber" aria-hidden="true"></div>
