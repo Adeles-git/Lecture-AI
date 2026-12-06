@@ -600,6 +600,21 @@ def load_skill_prompt(filename, target_lang="ru"):
     return raw.replace("{TARGET_LANGUAGE}", lang_label)
 
 
+def _coerce_dict_output(obj, list_key=None):
+    """Safely unwraps Gemini JSON responses that return a top-level list instead of an object."""
+    if isinstance(obj, dict):
+        return obj
+    if isinstance(obj, list):
+        if len(obj) == 1 and isinstance(obj[0], dict):
+            if not list_key or list_key in obj[0]:
+                return obj[0]
+        if list_key:
+            return {list_key: obj}
+        if obj and isinstance(obj[0], dict):
+            return obj[0]
+    return {}
+
+
 def _extract_json_from_text(raw_text):
     txt = str(raw_text or "").strip()
     if txt.startswith("```"):
@@ -608,10 +623,16 @@ def _extract_json_from_text(raw_text):
     try:
         return json.loads(txt)
     except Exception:
-        start = txt.find("{")
-        end = txt.rfind("}")
-        if start != -1 and end > start:
-            return json.loads(txt[start : end + 1])
+        start_obj = txt.find("{")
+        start_arr = txt.find("[")
+        if start_obj != -1 and (start_arr == -1 or start_obj < start_arr):
+            end = txt.rfind("}")
+            if end > start_obj:
+                return json.loads(txt[start_obj : end + 1])
+        if start_arr != -1:
+            end = txt.rfind("]")
+            if end > start_arr:
+                return json.loads(txt[start_arr : end + 1])
         raise
 
 
@@ -1041,6 +1062,10 @@ def _strip_slide_markers(text):
 
 
 def _normalize_package(course_title_hint, output_lang, kg, notes_mm, video_out, quiz_out, usage_totals, model_used, engine_mode, raw_text):
+    kg = _coerce_dict_output(kg)
+    notes_mm = _coerce_dict_output(notes_mm)
+    video_out = _coerce_dict_output(video_out, "scenes")
+    quiz_out = _coerce_dict_output(quiz_out, "questions")
     lang = str(output_lang or "ru").lower()[:2]
     course_title = _strip_slide_markers(kg.get("courseTitle") or course_title_hint or "Учебная лекция")
     domain = str(kg.get("domain") or "general")
@@ -1742,7 +1767,10 @@ async def _generate_scene_graphs_chunked(session, raw_scenes, lang="ru", preferr
             tok["input"] += int(u.get("input") or 0)
             tok["output"] += int(u.get("output") or 0)
             tok["total"] += int(u.get("total") or 0)
-            items = (parsed.get("sceneGraphs") or parsed.get("scenes") or []) if isinstance(parsed, dict) else []
+            parsed_dict = _coerce_dict_output(parsed, "sceneGraphs")
+            items = parsed_dict.get("sceneGraphs") or parsed_dict.get("scenes") or []
+            if not isinstance(items, list):
+                items = []
             for pos, item in enumerate(items):
                 if not isinstance(item, dict):
                     continue
@@ -1778,6 +1806,7 @@ async def _generate_package_async(course_title, lecture_text, glossary_text="", 
             f"Raw Lecture Material:\n{clean_text}"
         )
         kg, u1 = await _call_gemini_json(session, sys_01, user_01, temperature=0.25, max_output_tokens=6144, req_timeout=26)
+        kg = _coerce_dict_output(kg)
         kg_compact = json.dumps(kg, ensure_ascii=False)
         proven_model = u1.get("model")
 
@@ -1809,6 +1838,9 @@ async def _generate_package_async(course_title, lecture_text, glossary_text="", 
         notes_mm, u2 = res_02
         video_out, u3 = res_03
         quiz_out, u4 = res_04
+        notes_mm = _coerce_dict_output(notes_mm)
+        video_out = _coerce_dict_output(video_out, "scenes")
+        quiz_out = _coerce_dict_output(quiz_out, "questions")
 
         # STAGE 3 (v5): Skill 05 Motion Scene Graph Art Director (fast compact JSON -> Editorial Layout Compiler!)
         raw_scenes = video_out.get("scenes") if isinstance(video_out.get("scenes"), list) else []

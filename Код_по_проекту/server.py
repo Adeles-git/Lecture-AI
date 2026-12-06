@@ -150,7 +150,7 @@ class LectureAIHandler(http.server.SimpleHTTPRequestHandler):
             return self.send_json(200, {
                 "status": "ok",
                 "version": 5,
-                "pipelineRev": "v5.1",
+                "pipelineRev": "v5.2",
                 "dbEngine": "postgres" if USE_POSTGRES else "sqlite",
                 "aiConfigured": bool(GEMINI_API_KEY),
                 "proModel": GEMINI_PRO_MODEL,
