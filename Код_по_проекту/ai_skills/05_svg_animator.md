@@ -38,10 +38,11 @@ Given a JSON array of **2 to 3 video scenes** (each with `sceneIndex`, `title`, 
      - `class="lai-float"` — subtle 4px floating motion on floating badges/objects
      - `class="lai-draw"` — smooth path reveal (`stroke-dasharray="400"`)
      - `class="lai-marker"` — Vox highlighter sweep rectangle behind a focal label
-5. **Anti-Clutter Typography & Export Parity (STRICT!):**
+5. **Anti-Clutter Typography, Compact Geometry & Export Parity (STRICT!):**
    - Write ALL visible `<text>` and `<tspan>` labels strictly in **{TARGET_LANGUAGE}** (matching the scene's title and beats).
    - Use ONLY system UI sans-serif so live preview and `.webm` export match pixel-for-pixel:
-     `font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif"`
+     `font-family="Arial, Helvetica, sans-serif"`
+   - Keep each SVG clean, iconic, and lightweight (**15 to 35 vector shapes**, ~2–4 KB per scene) — bold Kurzgesagt/Vox visual clarity with zero bloated coordinates!
    - Keep text minimal to prevent DHH Split-Attention: **maximum 12 `<text>` elements per SVG**, each text label **<= 26 characters** (`font-size` between `14` and `28`). Keep at least `24px` vertical clearance between stacked labels so two texts NEVER overlap!
    - Render `termCallouts` ONLY as compact spatial anchor pills (`Токен · кусочек слова`, `<= 24 chars`) with a thin leader line pointing to the illustrated object!
 6. **STRICT XML & SECURITY COMPLIANCE:**
@@ -49,15 +50,17 @@ Given a JSON array of **2 to 3 video scenes** (each with `sceneIndex`, `title`, 
    - **FORBIDDEN:** NEVER output `<style>`, `<script>`, `<use>`, `<image>`, `<a>`, `<animate>`, `<animateTransform>`, `<set>`, `<foreignObject>`, `style="..."`, `href`, `xlink:href`, or `on*` attributes!
    - Escape any `&` inside text as `&amp;`, `<` as `&lt;`, `>` as `&gt;`.
 
-## Output Schema (Strict JSON)
-Return ONLY valid JSON:
-```json
-{
-  "sceneSvgs": [
-    {
-      "sceneIndex": 0,
-      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1280 528\" width=\"1280\" height=\"528\">...</svg>"
-    }
-  ]
-}
-```
+## Output Format (RAW SVG Blocks — NO JSON, NO Markdown Fences!)
+Output ONLY the raw SVG blocks for the requested scenes, each preceded by its exact comment marker `<!-- SCENE {sceneIndex} -->`:
+
+<!-- SCENE 0 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 528" width="1280" height="528">
+  <g data-beat="0">...</g>
+  <g data-beat="1">...</g>
+  <g data-beat="2">...</g>
+</svg>
+<!-- SCENE 1 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 528" width="1280" height="528">
+  <g data-beat="0">...</g>
+  <g data-beat="1">...</g>
+</svg>

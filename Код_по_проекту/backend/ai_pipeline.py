@@ -133,8 +133,8 @@ async def _discover_available_models(session):
     return None
 
 
-async def _resolve_model_candidates(session, fast_only=False):
-    """Builds a balanced Pro -> Flash -> Flash-Lite chain (or Flash-only for fast Stage-3 SVG generation)."""
+async def _resolve_model_candidates(session, fast_only=False, preferred_model=None):
+    """Builds a balanced Pro -> Flash -> Flash-Lite chain (prioritizing proven working model when provided)."""
     avail = await _discover_available_models(session)
 
     def _is_text_llm(mid):
@@ -154,12 +154,15 @@ async def _resolve_model_candidates(session, fast_only=False):
 
     now = time.time()
     chosen = []
+    if preferred_model and _is_text_llm(preferred_model) and _QUOTA_SKIP_UNTIL.get(preferred_model, 0) <= now:
+        chosen.append(preferred_model)
+
     if avail:
         avail_set = set(avail)
         text_models = [m for m in avail if _is_text_llm(m)]
 
         if not fast_only:
-            if GEMINI_PRO_MODEL in avail_set:
+            if GEMINI_PRO_MODEL in avail_set and GEMINI_PRO_MODEL not in chosen:
                 chosen.append(GEMINI_PRO_MODEL)
             for m in text_models:
                 if ("pro" in m.lower() or "carbon" in m.lower()) and m not in chosen:
@@ -211,13 +214,15 @@ async def _call_gemini_json(
     fast_only=False,
     no_thinking=False,
     req_timeout=36,
+    raw_text=False,
+    preferred_model=None,
 ):
     if not GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY is not configured")
     if aiohttp is None:
         raise RuntimeError("aiohttp is required for Gemini API calls")
 
-    candidates = await _resolve_model_candidates(session, fast_only=fast_only)
+    candidates = await _resolve_model_candidates(session, fast_only=fast_only, preferred_model=preferred_model)
     errors = []
 
     for model_id in candidates:
@@ -227,8 +232,9 @@ async def _call_gemini_json(
             gen_cfg = {
                 "temperature": temperature,
                 "maxOutputTokens": max_output_tokens,
-                "responseMimeType": "application/json",
             }
+            if not raw_text:
+                gen_cfg["responseMimeType"] = "application/json"
             if t_cfg is not None and attempt == 0:
                 gen_cfg["thinkingConfig"] = t_cfg
 
@@ -269,16 +275,22 @@ async def _call_gemini_json(
                     )
                     if not text_out.strip():
                         text_out = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
-                    parsed = _extract_json_from_text(text_out)
                     usage = data.get("usageMetadata") or {}
                     tok_in = int(usage.get("promptTokenCount") or 0)
                     tok_out = int(usage.get("candidatesTokenCount") or 0)
                     tok_tot = int(usage.get("totalTokenCount") or (tok_in + tok_out))
-                    return parsed, {"input": tok_in, "output": tok_out, "total": tok_tot, "model": model_id}
+                    usage_info = {"input": tok_in, "output": tok_out, "total": tok_tot, "model": model_id}
+                    if raw_text:
+                        if not text_out.strip():
+                            raise RuntimeError("Empty raw text output")
+                        return text_out, usage_info
+                    parsed = _extract_json_from_text(text_out)
+                    return parsed, usage_info
             except Exception as err:
                 err_txt = str(err).strip() or type(err).__name__
                 errors.append(f"{model_id}: {err_txt}")
-                if attempt == 0 and isinstance(err, (asyncio.TimeoutError, TimeoutError)):
+                if isinstance(err, (asyncio.TimeoutError, TimeoutError)):
+                    _QUOTA_SKIP_UNTIL[model_id] = time.time() + 120
                     break
                 if attempt == 0:
                     await asyncio.sleep(0.4)
@@ -644,7 +656,10 @@ def _normalize_package(course_title_hint, output_lang, kg, notes_mm, video_out, 
                     "beat": max(0, min(len(beats) - 1, int(tc.get("beat") or 0))),
                 })
 
-        svg_clean = sanitize_svg_markup(sc.get("svgMarkup") or sc.get("svg"), s_idx)
+        if sc.get("_svgSanitized") and isinstance(sc.get("svgMarkup"), str):
+            svg_clean = sc["svgMarkup"]
+        else:
+            svg_clean = sanitize_svg_markup(sc.get("svgMarkup") or sc.get("svg"), s_idx)
 
         dur_est = round(max(10.0, min(34.0, len(narration) / 13.0 + 1.6)), 1)
         scenes.append({
@@ -1011,10 +1026,58 @@ def _build_local_fallback_package(course_title, lecture_text, glossary_text, out
     )
 
 
-async def _generate_scene_svgs_chunked(session, raw_scenes, lang="ru"):
+def _extract_svg_blocks_from_output(raw_output, expected_indices):
     """
-    STAGE 3: Skill 05 (Vector SVG Animator) in at most 2 parallel chunks (max 3 scenes/chunk)
-    using fast Flash models with no thinking overhead and a hard 32s stage deadline.
+    Resilient parser for Skill-05 output: supports raw <!-- SCENE N --> <svg>...</svg> blocks,
+    positional <svg>...</svg> blocks, OR JSON {sceneSvgs|scenes:[...]} if a model returns JSON.
+    """
+    out = {}
+    if isinstance(raw_output, dict):
+        items = raw_output.get("sceneSvgs") or raw_output.get("scenes") or []
+        for pos, item in enumerate(items):
+            if not isinstance(item, dict):
+                continue
+            raw_svg = item.get("svg") or item.get("svgMarkup")
+            if not isinstance(raw_svg, str):
+                continue
+            try:
+                s_idx = int(item.get("sceneIndex"))
+            except Exception:
+                s_idx = expected_indices[pos] if pos < len(expected_indices) else pos
+            out[s_idx] = raw_svg
+        return out
+
+    txt = str(raw_output or "")
+    if not txt.strip():
+        return out
+
+    marker_pat = re.compile(r"<!--\s*SCENE\s*(\d+)\s*-->[\s\S]*?(<svg\b[\s\S]*?</svg>)", re.IGNORECASE)
+    for m in marker_pat.finditer(txt):
+        s_idx = int(m.group(1))
+        out[s_idx] = m.group(2)
+    if out:
+        return out
+
+    blocks = re.findall(r"<svg\b[\s\S]*?</svg>", txt, flags=re.IGNORECASE)
+    if blocks:
+        for pos, blk in enumerate(blocks):
+            if pos < len(expected_indices):
+                out[expected_indices[pos]] = blk
+        return out
+
+    try:
+        parsed = _extract_json_from_text(txt)
+        if isinstance(parsed, dict):
+            return _extract_svg_blocks_from_output(parsed, expected_indices)
+    except Exception:
+        pass
+    return out
+
+
+async def _generate_scene_svgs_chunked(session, raw_scenes, lang="ru", preferred_model=None):
+    """
+    STAGE 3: Skill 05 (Vector SVG Animator) in parallel 2-scene chunks using raw XML output
+    (ZERO JSON quote-escaping failures!) on the already-proven fast Flash/Lite model.
     Never fails the main study package — any scene without valid SVG falls back silently to v3 Canvas!
     """
     if not isinstance(raw_scenes, list) or not raw_scenes:
@@ -1022,12 +1085,12 @@ async def _generate_scene_svgs_chunked(session, raw_scenes, lang="ru"):
 
     sys_05 = load_skill_prompt("05_svg_animator.md", lang)
     trimmed = raw_scenes[:6]
-    chunks = [list(enumerate(trimmed[:3])), list(enumerate(trimmed[3:], start=3))]
-    chunks = [c for c in chunks if c]
+    chunks = [list(enumerate(trimmed[i : i + 2], start=i)) for i in range(0, len(trimmed), 2)]
 
     async def _run_chunk(chunk_items, delay_sec=0.0):
         if delay_sec > 0:
             await asyncio.sleep(delay_sec)
+        expected_ids = [idx for idx, _ in chunk_items]
         payload = [
             {
                 "sceneIndex": idx,
@@ -1038,8 +1101,12 @@ async def _generate_scene_svgs_chunked(session, raw_scenes, lang="ru"):
             }
             for idx, sc in chunk_items
         ]
-        user_p = f"Animate these {len(payload)} scenes as unique subject-specific SVGs (viewBox 0 0 1280 528):\n{json.dumps(payload, ensure_ascii=False)}"
-        return await _call_gemini_json(
+        user_p = (
+            f"Draw {len(payload)} unique subject-specific animated SVG illustrations (viewBox 0 0 1280 528). "
+            f"Output raw <!-- SCENE N --> followed by <svg>...</svg> blocks ONLY:\n"
+            f"{json.dumps(payload, ensure_ascii=False)}"
+        )
+        raw_out, u = await _call_gemini_json(
             session,
             sys_05,
             user_p,
@@ -1047,31 +1114,30 @@ async def _generate_scene_svgs_chunked(session, raw_scenes, lang="ru"):
             max_output_tokens=8192,
             fast_only=True,
             no_thinking=True,
-            req_timeout=28,
+            req_timeout=26,
+            raw_text=True,
+            preferred_model=preferred_model,
         )
+        return expected_ids, raw_out, u
 
     svg_map = {}
     tok = {"input": 0, "output": 0, "total": 0}
     try:
         tasks = [_run_chunk(ch, delay_sec=i * 0.15) for i, ch in enumerate(chunks)]
-        results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=32.0)
+        results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=34.0)
         for res in results:
             if isinstance(res, Exception) or not isinstance(res, tuple):
                 print(f"[Skill 05 SVG chunk fallback] {res}")
                 continue
-            parsed, u = res
+            expected_ids, raw_out, u = res
             tok["input"] += int(u.get("input") or 0)
             tok["output"] += int(u.get("output") or 0)
             tok["total"] += int(u.get("total") or 0)
-            for item in (parsed.get("sceneSvgs") or []):
-                if not isinstance(item, dict):
-                    continue
-                s_idx = item.get("sceneIndex")
-                raw_svg = item.get("svg") or item.get("svgMarkup")
-                if isinstance(s_idx, int) and isinstance(raw_svg, str):
-                    clean = sanitize_svg_markup(raw_svg, s_idx)
-                    if clean:
-                        svg_map[s_idx] = clean
+            extracted = _extract_svg_blocks_from_output(raw_out, expected_ids)
+            for s_idx, raw_svg in extracted.items():
+                clean = sanitize_svg_markup(raw_svg, s_idx)
+                if clean:
+                    svg_map[s_idx] = clean
     except Exception as err:
         print(f"[Skill 05 SVG stage timeout/fallback] {err}")
 
@@ -1097,8 +1163,9 @@ async def _generate_package_async(course_title, lecture_text, glossary_text="", 
         )
         kg, u1 = await _call_gemini_json(session, sys_01, user_01, temperature=0.25, max_output_tokens=6144, req_timeout=26)
         kg_compact = json.dumps(kg, ensure_ascii=False)
+        proven_model = u1.get("model")
 
-        # STAGE 2: Parallel Fan-Out — Skills 02, 03 (DHH Scriptwriter), 04 (slightly staggered to avoid 429 stampede)
+        # STAGE 2: Parallel Fan-Out — Skills 02, 03 (DHH Scriptwriter), 04 (uses proven working model first!)
         sys_02 = load_skill_prompt("02_notes_mindmap.md", lang)
         sys_03 = load_skill_prompt("03_video_director.md", lang)
         sys_04 = load_skill_prompt("04_quiz_master.md", lang)
@@ -1108,7 +1175,15 @@ async def _generate_package_async(course_title, lecture_text, glossary_text="", 
         async def _staggered(delay, sys_p, temp):
             if delay > 0:
                 await asyncio.sleep(delay)
-            return await _call_gemini_json(session, sys_p, user_kg_prompt, temperature=temp, max_output_tokens=6144, req_timeout=30)
+            return await _call_gemini_json(
+                session,
+                sys_p,
+                user_kg_prompt,
+                temperature=temp,
+                max_output_tokens=6144,
+                req_timeout=30,
+                preferred_model=proven_model,
+            )
 
         res_02, res_03, res_04 = await asyncio.gather(
             _staggered(0.0, sys_02, 0.35),
@@ -1119,12 +1194,13 @@ async def _generate_package_async(course_title, lecture_text, glossary_text="", 
         video_out, u3 = res_03
         quiz_out, u4 = res_04
 
-        # STAGE 3: Skill 05 — 2-Chunk Parallel Generative Vector SVG Animator (hard 32s cap, graceful Canvas fallback)
+        # STAGE 3: Skill 05 — Parallel 2-Scene Raw-SVG Animator on proven fast model (hard 34s cap, graceful Canvas fallback)
         raw_scenes = video_out.get("scenes") if isinstance(video_out.get("scenes"), list) else []
-        svg_map, u5 = await _generate_scene_svgs_chunked(session, raw_scenes, lang)
+        svg_map, u5 = await _generate_scene_svgs_chunked(session, raw_scenes, lang, preferred_model=u3.get("model") or proven_model)
         for s_idx, sc in enumerate(raw_scenes):
             if isinstance(sc, dict) and s_idx in svg_map:
                 sc["svgMarkup"] = svg_map[s_idx]
+                sc["_svgSanitized"] = True
 
         usage_totals = {
             "input": u1["input"] + u2["input"] + u3["input"] + u4["input"] + u5["input"],
@@ -1147,7 +1223,7 @@ async def _generate_package_async(course_title, lecture_text, glossary_text="", 
 
 
 def compute_content_hash(course_title, lecture_text, glossary_text, output_lang):
-    raw = f"v4::{output_lang}::{str(course_title or '').strip()}::{str(glossary_text or '').strip()}::{str(lecture_text or '').strip()}"
+    raw = f"v4s::{output_lang}::{str(course_title or '').strip()}::{str(glossary_text or '').strip()}::{str(lecture_text or '').strip()}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
