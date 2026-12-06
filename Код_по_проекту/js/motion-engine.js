@@ -29,6 +29,7 @@ window.LectureMotionEngine = class LectureMotionEngine {
     this.ttsEnabled = true;
     this.outputLang = "ru";
     this.activeSource = null;
+    this._audioSync = null;
     this._speechUtterance = null;
     this.lastSpokenSceneIdx = -1;
     this._playToken = 0;
@@ -146,6 +147,39 @@ window.LectureMotionEngine = class LectureMotionEngine {
     return map[key] || key;
   }
 
+  _normalizeBeatTimings(rawTimings, decodedDur, beats) {
+    const dur = Math.max(1.5, Number(decodedDur) || 4.0);
+    const list = Array.isArray(beats) && beats.length ? beats : [];
+    if (Array.isArray(rawTimings) && rawTimings.length && (!list.length || rawTimings.length === list.length)) {
+      const lastEnd = Number(rawTimings[rawTimings.length - 1]?.end) || dur;
+      const scale = lastEnd > 0.2 ? (dur / lastEnd) : 1;
+      const scaled = rawTimings.map((bt) => ({
+        start: Math.max(0, (Number(bt.start) || 0) * scale),
+        end: Math.max(0.2, (Number(bt.end) || 0) * scale),
+      }));
+      // Enforce strictly contiguous spans so subtitles & animations NEVER freeze during inter-sentence pauses!
+      const out = [];
+      for (let i = 0; i < scaled.length; i++) {
+        const s = i === 0 ? 0 : out[i - 1].end;
+        const e = i < scaled.length - 1
+          ? Math.max(s + 0.3, (scaled[i].end + scaled[i + 1].start) * 0.5)
+          : Math.max(s + 0.35, dur);
+        out.push({ start: +s.toFixed(3), end: +e.toFixed(3), dur: +Math.max(0.3, e - s).toFixed(3) });
+      }
+      return out;
+    }
+    if (!list.length) return null;
+    const weights = list.map((b) => Math.max(8, String(b || "").trim().length));
+    const totW = weights.reduce((a, b) => a + b, 0) || 1;
+    let cur = 0;
+    return weights.map((w, i) => {
+      const d = i === weights.length - 1 ? Math.max(0.4, dur - cur) : Math.max(0.45, dur * (w / totW));
+      const span = { start: +cur.toFixed(3), end: +(cur + d).toFixed(3), dur: +d.toFixed(3) };
+      cur += d;
+      return span;
+    });
+  }
+
   async loadBatchAudio(batchResults) {
     const ctx = this.ensureAudioContext();
     if (!ctx || !Array.isArray(batchResults)) return { loadedCount: 0, total: this.scenes.length };
@@ -163,7 +197,7 @@ window.LectureMotionEngine = class LectureMotionEngine {
           const decoded = await ctx.decodeAudioData(bytes.buffer.slice(0));
           sc.audioBuffer = decoded;
           sc.audioProvider = item.provider || "edge_neural";
-          sc.beatTimings = Array.isArray(item.beats) && item.beats.length ? item.beats : null;
+          sc.beatTimings = this._normalizeBeatTimings(item.beats, decoded.duration, sc.beats);
           // Exact audio-locked duration + calm 0.75s reading breath at end of scene
           sc.durationSec = Math.max(4.5, +(decoded.duration + 0.75).toFixed(2));
           loadedCount++;
@@ -187,7 +221,7 @@ window.LectureMotionEngine = class LectureMotionEngine {
       const prevInfo = this.getSceneAtTime(this.currentTime);
       sc.audioBuffer = decoded;
       sc.audioProvider = meta.provider || "edge_neural";
-      sc.beatTimings = Array.isArray(meta.beats) && meta.beats.length ? meta.beats : null;
+      sc.beatTimings = this._normalizeBeatTimings(meta.beats, decoded.duration, sc.beats);
       sc.durationSec = Math.max(4.5, +(decoded.duration + 0.75).toFixed(2));
       this.recalcTotalDuration();
       // Preserve current scene & local offset so background audio loading never jumps the playhead
@@ -198,7 +232,7 @@ window.LectureMotionEngine = class LectureMotionEngine {
           (curSc.startSec || 0) + Math.min(prevInfo.localTime, Math.max(0, curSc.durationSec - 0.05))
         );
       }
-      // If this exact scene is playing right now without studio audio, seamlessly switch to real audio!
+      // If this exact scene is playing right now without studio audio, seamlessly start studio audio!
       if (this.isPlaying && this.ttsEnabled && prevInfo.index === sceneIdx && !this.activeSource) {
         const curInfo = this.getSceneAtTime(this.currentTime);
         this.playSceneAudio(sceneIdx, curInfo.localTime);
@@ -257,34 +291,11 @@ window.LectureMotionEngine = class LectureMotionEngine {
       } catch (_) {}
       this.activeSource = null;
     }
+    this._audioSync = null;
     if (this._speechUtterance || (typeof window !== "undefined" && window.speechSynthesis?.speaking)) {
       try { window.speechSynthesis?.cancel(); } catch (_) {}
       this._speechUtterance = null;
     }
-  }
-
-  _speakBrowserFallback(sceneIdx, offsetSec = 0) {
-    if (typeof window === "undefined" || !window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") return;
-    const sc = this.scenes[sceneIdx];
-    if (!sc) return;
-    const beats = Array.isArray(sc.beats) && sc.beats.length ? sc.beats : [sc.narration || sc.title || ""];
-    const ratio = sc.durationSec > 0 ? LectureMotionEngine.clamp(offsetSec / sc.durationSec, 0, 0.99) : 0;
-    const startBeat = Math.min(beats.length - 1, Math.floor(ratio * beats.length));
-    const speakText = beats.slice(startBeat).join(" ").trim();
-    if (!speakText) return;
-    try {
-      window.speechSynthesis.cancel();
-      const utt = new SpeechSynthesisUtterance(speakText);
-      const langCode = this.outputLang === "kk" ? "kk-KZ" : (this.outputLang === "en" ? "en-US" : "ru-RU");
-      utt.lang = langCode;
-      utt.rate = LectureMotionEngine.clamp(this.playbackSpeed * 0.96, 0.65, 1.8);
-      const voices = window.speechSynthesis.getVoices ? window.speechSynthesis.getVoices() : [];
-      const prefix = langCode.slice(0, 2).toLowerCase();
-      const match = voices.find((v) => (v.lang || "").toLowerCase().startsWith(prefix));
-      if (match) utt.voice = match;
-      this._speechUtterance = utt;
-      window.speechSynthesis.speak(utt);
-    } catch (_) {}
   }
 
   playSceneAudio(sceneIdx, offsetSec = 0) {
@@ -294,21 +305,35 @@ window.LectureMotionEngine = class LectureMotionEngine {
     const sc = this.scenes[sceneIdx];
     if (!sc) return;
     if (!sc.audioBuffer) {
+      // Never auto-blast robotic OS voice; show clean synced subtitles while background neural TTS arrives!
       if (this.onMissingSceneAudio) this.onMissingSceneAudio(sceneIdx);
-      this._speakBrowserFallback(sceneIdx, offsetSec);
       return;
     }
     const ctx = this.ensureAudioContext();
     if (!ctx) return;
-    const safeOffset = Math.max(0, offsetSec - 0.12);
-    if (safeOffset >= sc.audioBuffer.duration - 0.08) return;
+    const safeOffset = Math.max(0, offsetSec);
+    if (safeOffset >= sc.audioBuffer.duration - 0.06) return;
 
     const src = ctx.createBufferSource();
     src.buffer = sc.audioBuffer;
     src.playbackRate.value = this.playbackSpeed;
     src.connect(ctx.destination);
+    src.onended = () => {
+      if (this.activeSource === src) {
+        this.activeSource = null;
+        this._audioSync = null;
+      }
+    };
+    const startCtxTime = ctx.currentTime;
     src.start(0, safeOffset);
     this.activeSource = src;
+    this._audioSync = {
+      sceneIdx,
+      startCtxTime,
+      startLocalOffset: safeOffset,
+      speed: this.playbackSpeed,
+      audioDur: sc.audioBuffer.duration,
+    };
   }
 
   play() {
@@ -407,7 +432,20 @@ window.LectureMotionEngine = class LectureMotionEngine {
     const now = performance.now();
     const dt = Math.min(0.1, (now - (this.lastFrameTs || now)) / 1000) * this.playbackSpeed;
     this.lastFrameTs = now;
-    this.currentTime += dt;
+
+    // Lock visual playhead to WebAudio hardware DAC clock when audio is active -> 0ms drift even across lag/tab switches!
+    const sync = this._audioSync;
+    const scSync = sync ? this.scenes[sync.sceneIdx] : null;
+    if (this.activeSource && sync && scSync && this.audioCtx && this.audioCtx.state === "running") {
+      const audioLocal = sync.startLocalOffset + Math.max(0, this.audioCtx.currentTime - sync.startCtxTime) * sync.speed;
+      if (audioLocal <= sync.audioDur + 0.04) {
+        this.currentTime = (scSync.startSec || 0) + Math.min(audioLocal, scSync.durationSec);
+      } else {
+        this.currentTime += dt;
+      }
+    } else {
+      this.currentTime += dt;
+    }
 
     if (this.currentTime >= this.totalDuration) {
       this.currentTime = this.totalDuration;
@@ -863,12 +901,20 @@ window.LectureMotionEngine = class LectureMotionEngine {
       }
     }
     const dur = Math.max(0.5, sc.durationSec);
-    const ratio = LectureMotionEngine.clamp(localTime / dur);
-    const idx = Math.min(beats.length - 1, Math.floor(ratio * beats.length));
-    const slotDur = dur / beats.length;
-    const elapsed = Math.max(0, localTime - idx * slotDur);
-    const localP = ratio * beats.length - idx;
-    return { index: idx, total: beats.length, text: beats[idx], keyword: kws[idx] || "", progress: LectureMotionEngine.clamp(localP), elapsed };
+    // Weight fallback beat spans by character count so long beats stay visible longer than short ones!
+    const weights = beats.map((b) => Math.max(8, String(b || "").trim().length));
+    const totW = weights.reduce((a, b) => a + b, 0) || 1;
+    let cur = 0;
+    for (let i = 0; i < beats.length; i++) {
+      const slotDur = i === beats.length - 1 ? Math.max(0.3, dur - cur) : dur * (weights[i] / totW);
+      if (localTime <= cur + slotDur || i === beats.length - 1) {
+        const elapsed = Math.max(0, localTime - cur);
+        const bp = LectureMotionEngine.clamp(elapsed / Math.max(0.3, slotDur));
+        return { index: i, total: beats.length, text: beats[i], keyword: kws[i] || "", progress: bp, elapsed };
+      }
+      cur += slotDur;
+    }
+    return { index: 0, total: beats.length, text: beats[0], keyword: kws[0] || "", progress: 0, elapsed: 0 };
   }
 
   // ---- Main Frame Renderer ----

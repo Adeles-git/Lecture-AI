@@ -174,7 +174,31 @@
         });
       }
     }
-    if (eng === "probability_race" && Array.isArray(sg.bars) && sg.bars.length) {
+    if (eng === "token_pipeline" && Array.isArray(sg.tokens) && Array.isArray(sg.outputCells)) {
+      const minTok = Math.min(...sg.tokens.map((t) => Number(t?.beat ?? 0)));
+      sg.outputCells.forEach((c) => {
+        if (c && Number(c.beat ?? 0) < minTok) c.beat = minTok;
+      });
+    } else if (eng === "attention_arcs" && Array.isArray(sg.items) && Array.isArray(sg.links)) {
+      const ib = {};
+      sg.items.forEach((it) => { ib[it.id] = Number(it.beat ?? 0); });
+      sg.links.forEach((lk) => {
+        const minLk = Math.max(ib[lk.from] ?? 0, ib[lk.to] ?? 0);
+        if (Number(lk.beat ?? 0) < minLk) lk.beat = minLk;
+      });
+    } else if (eng === "concept_constellation" && Array.isArray(sg.nodes) && Array.isArray(sg.links)) {
+      const nb = {};
+      sg.nodes.forEach((nd) => { nb[nd.id] = Number(nd.beat ?? 0); });
+      sg.links.forEach((lk) => {
+        const minLk = Math.max(nb[lk.from] ?? 0, nb[lk.to] ?? 0);
+        if (Number(lk.beat ?? 0) < minLk) lk.beat = minLk;
+      });
+    } else if (eng === "wave_dynamics" && Array.isArray(sg.series) && sg.series.length && Array.isArray(sg.markers)) {
+      const s0b = Number(sg.series[0]?.beat ?? 0);
+      sg.markers.forEach((mk) => {
+        if (mk && Number(mk.beat ?? 0) < s0b) mk.beat = s0b;
+      });
+    } else if (eng === "probability_race" && Array.isArray(sg.bars) && sg.bars.length) {
       sg.bars[0].beat = 0;
       if (sg.bars.length >= 3 && Number(sg.bars[1].beat ?? 1) > 1) sg.bars[1].beat = 0;
     } else if (eng === "world_duel") {
@@ -472,20 +496,25 @@
     const startX = STAGE.x + (STAGE.w - totalW) / 2;
     const inputRect = { x: STAGE.x + (STAGE.w - Math.min(820, STAGE.w - 80)) / 2, y: topY, w: Math.min(820, STAGE.w - 80), h: 74 };
     const tokenRects = [];
+    const tokenRevs = [];
 
     tokens.forEach((tk, i) => {
       const tx = startX + i * (tw + gap);
       const rect = { x: tx, y: midY, w: tw, h: th };
       tokenRects.push(rect);
       const rev = getBeatReveal(state, tk.beat, 0.55);
+      tokenRevs.push(rev);
       if (rev <= 0.01) return;
 
-      // Connector from input bar down to each token
-      const p0 = { x: tx + tw / 2, y: inputRect.y + inputRect.h + 4 };
-      const p1 = { x: tx + tw / 2, y: midY - 4 };
-      drawBezierConnector(ctx, p0, { x: p0.x, y: p0.y + 20 }, { x: p1.x, y: p1.y - 20 }, p1, pal, {
-        role: tk.role, reveal: rev, width: 2.2, dashed: true, t: state.t, reduced: state.reduced,
-      });
+      // Connector from input bar down to each token (strictly gated by BOTH inputBar & token reveal!)
+      const topConnRev = Math.min(rev0, rev);
+      if (topConnRev > 0.01) {
+        const p0 = { x: tx + tw / 2, y: inputRect.y + inputRect.h + 4 };
+        const p1 = { x: tx + tw / 2, y: midY - 4 };
+        drawBezierConnector(ctx, p0, { x: p0.x, y: p0.y + 20 }, { x: p1.x, y: p1.y - 20 }, p1, pal, {
+          role: tk.role, reveal: topConnRev, width: 2.2, dashed: true, t: state.t, reduced: state.reduced,
+        });
+      }
 
       const sc = 0.86 + 0.14 * springPop(rev, state.reduced);
       const rs = roleStyle(pal, tk.role);
@@ -509,19 +538,26 @@
 
     // Row 3: Structured Output Vector Grid
     const cells = (sg.outputCells || []).slice(0, 6);
-    const revOut = getBeatReveal(state, cells[0]?.beat ?? 2, 0.6);
+    const anyTokenVisible = tokenRevs.some((r) => r > 0.01);
+    const revOut = anyTokenVisible ? getBeatReveal(state, cells[0]?.beat ?? 2, 0.6) : 0;
     if (revOut > 0.01 && cells.length) {
       const outW = Math.min(880, STAGE.w - 60);
       const outH = hasTake ? 92 : 112;
       const outX = STAGE.x + (STAGE.w - outW) / 2;
 
-      // Flowing fan-in curves from tokens into output container
+      // Flowing fan-in curves ONLY from tokens that have ALREADY appeared (zero floating arrows from empty space!)
+      const visibleIndices = tokenRevs.map((r, i) => (r > 0.08 ? i : -1)).filter((i) => i !== -1);
+      const labelTargetIdx = visibleIndices.length
+        ? visibleIndices[Math.floor((visibleIndices.length - 1) / 2)]
+        : -1;
       tokenRects.forEach((r, i) => {
+        const edgeRev = Math.min(clamp((tokenRevs[i] - 0.14) / 0.86), revOut);
+        if (edgeRev <= 0.01) return;
         const p0 = { x: r.x + r.w / 2, y: r.y + r.h + 4 };
         const p1 = { x: outX + (outW * (i + 1)) / (tokenRects.length + 1), y: botY - 4 };
         drawBezierConnector(ctx, p0, { x: p0.x, y: p0.y + 26 }, { x: p1.x, y: p1.y - 26 }, p1, pal, {
-          role: tokens[i].role, reveal: revOut, width: 2.2, pulse: true, phase: i * 0.2, t: state.t, reduced: state.reduced,
-          label: i === Math.floor(tokenRects.length / 2) ? sg.flowNote : "",
+          role: tokens[i].role, reveal: edgeRev, width: 2.2, pulse: true, phase: i * 0.2, t: state.t, reduced: state.reduced,
+          label: i === labelTargetIdx ? sg.flowNote : "",
         });
       });
 
@@ -591,7 +627,10 @@
     }).filter((x) => x.a && x.b).sort((x, y) => x.span - y.span);
 
     links.forEach(({ lk, a, b, span, idx }, rank) => {
-      const rev = getBeatReveal(state, lk.beat, 0.72);
+      const revA = getBeatReveal(state, a.item.beat, 0.55);
+      const revB = getBeatReveal(state, b.item.beat, 0.55);
+      const rawLk = getBeatReveal(state, lk.beat, 0.72);
+      const rev = Math.min(clamp((revA - 0.14) / 0.86), clamp((revB - 0.14) / 0.86), rawLk);
       if (rev <= 0.01) return;
       const p0 = { x: a.x + a.w / 2, y: a.y - 6 };
       const p1 = { x: b.x + b.w / 2, y: b.y - 6 };
@@ -713,13 +752,15 @@
       ctx.restore();
     });
 
-    // Center VS badge between the two worlds
-    const revR = getBeatReveal(state, sg.right?.beat ?? 1, 0.5);
-    if (revR > 0.1) {
+    // Center VS badge between the two worlds (only once BOTH sides are visible!)
+    const revL = sg.left ? getBeatReveal(state, sg.left.beat ?? 0, 0.5) : 0;
+    const revR = sg.right ? getBeatReveal(state, sg.right.beat ?? 1, 0.5) : 0;
+    const revVs = Math.min(revL, revR);
+    if (revVs > 0.1) {
       const cx = STAGE.x + STAGE.w / 2;
       const cy = cardY + 158;
       ctx.save();
-      ctx.globalAlpha = easeOutCubic(revR);
+      ctx.globalAlpha = easeOutCubic(revVs);
       drawCard25D(ctx, cx - 26, cy - 26, 52, 52, pal, { radius: 26, role: "burg", filled: true });
       ctx.font = "800 15px 'JetBrains Mono', monospace";
       ctx.fillStyle = pal.hc ? "#09090B" : "#FFFFFF";
@@ -794,12 +835,15 @@
       rectById[nd.id] = { x, y, w: nodeW, h: nodeH, node: nd };
     });
 
-    // Render exact edge-to-edge Bézier arrows FIRST
+    // Render exact edge-to-edge Bézier arrows ONLY once both endpoint nodes are visible!
     (sg.edges || []).forEach((ed, ei) => {
       const a = rectById[ed.from];
       const b = rectById[ed.to];
       if (!a || !b) return;
-      const rev = getBeatReveal(state, ed.beat, 0.65);
+      const revA = getBeatReveal(state, a.node.beat, 0.55);
+      const revB = getBeatReveal(state, b.node.beat, 0.55);
+      const rawEd = getBeatReveal(state, ed.beat, 0.65);
+      const rev = Math.min(clamp((revA - 0.14) / 0.86), clamp((revB - 0.14) / 0.86), rawEd);
       if (rev <= 0.01) return;
 
       const ax = a.x + a.w / 2, ay = a.y + a.h / 2;
@@ -891,8 +935,12 @@
         ctx.stroke();
         ctx.restore();
       }
-      if (window.LecturePropLibrary) {
+      const coreRev = layers.length ? getBeatReveal(state, Math.min(...layers.map((l) => Number(l.beat ?? 0))), 0.6) : 1;
+      if (window.LecturePropLibrary && coreRev > 0.01) {
+        ctx.save();
+        ctx.globalAlpha = easeOutCubic(coreRev);
         window.LecturePropLibrary.drawProp(ctx, sg.coreProp, cx, cy, 74, pal, "burg", state.t, state.reduced);
+        ctx.restore();
       }
     } else {
       // Sculpted isometric stacked strata on the left
@@ -930,22 +978,26 @@
 
     // Precision outer-margin HUD callout cards on the right with zero-collision horizontal leaders
     layers.forEach((ly, i) => {
-      const rev = getBeatReveal(state, ly.beat, 0.58);
+      const rev = getBeatReveal(state, ly.beat, 0.6);
       if (rev <= 0.01) return;
       const cy = startY + i * (rowH + rowGap);
       const rs = roleStyle(pal, ly.role);
+      const activeLift = (sg.mode !== "concentric" && isBeatActive(state, ly.beat)) ? -5 : 0;
       const anchorX = sg.mode === "concentric" ? (leftX + 20 + 64 + i * 34) : (leftX + 175);
-      const anchorY = sg.mode === "concentric" ? (STAGE.y + 200 - (layers.length - 1 - i * 2) * 28) : (cy + rowH / 2);
+      const anchorY = sg.mode === "concentric" ? (STAGE.y + 200 - (layers.length - 1 - i * 2) * 28) : (cy + rowH / 2 + activeLift);
+      const leaderRev = clamp((rev - 0.12) / 0.88);
 
-      drawBezierConnector(
-        ctx,
-        { x: anchorX, y: anchorY },
-        { x: anchorX + 55, y: anchorY },
-        { x: rightX - 55, y: cy + rowH / 2 },
-        { x: rightX - 6, y: cy + rowH / 2 },
-        pal,
-        { role: ly.role, reveal: rev, width: 2.2, t: state.t, reduced: state.reduced }
-      );
+      if (leaderRev > 0.01) {
+        drawBezierConnector(
+          ctx,
+          { x: anchorX, y: anchorY },
+          { x: anchorX + 55, y: anchorY },
+          { x: rightX - 55, y: cy + rowH / 2 },
+          { x: rightX - 6, y: cy + rowH / 2 },
+          pal,
+          { role: ly.role, reveal: leaderRev, width: 2.2, t: state.t, reduced: state.reduced }
+        );
+      }
 
       drawCard25D(ctx, rightX, cy, rightW, rowH, pal, {
         radius: 15, role: ly.role, leftSpine: true, tinted: isBeatActive(state, ly.beat), active: isBeatActive(state, ly.beat),
@@ -1136,10 +1188,13 @@
       ctx.fillText(sr.label, lx - 120, boxY + 28, 120);
     });
 
-    // Markers
-    const basePts = sg.series?.[0]?.points || [50, 50];
+    // Markers (appear ONLY after primary curve has swept past mk.xPct!)
+    const baseSeries = sg.series?.[0];
+    const basePts = baseSeries?.points || [50, 50];
+    const s0Reach = easeOutCubic(getBeatReveal(state, baseSeries?.beat ?? 0, 0.9));
     (sg.markers || []).forEach((mk) => {
-      const rev = getBeatReveal(state, mk.beat, 0.55);
+      if (s0Reach < mk.xPct * 0.88) return;
+      const rev = Math.min(getBeatReveal(state, mk.beat, 0.55), clamp((s0Reach - mk.xPct * 0.88) / 0.14));
       if (rev <= 0.01) return;
       const mx = plot.x + plot.w * mk.xPct;
       const fIdx = mk.xPct * (basePts.length - 1);
@@ -1231,11 +1286,14 @@
     const byId = {};
     placed.forEach((p) => { byId[p.nd.id] = p; });
 
-    // Links
+    // Links (strictly gated by BOTH endpoint nodes so zero floating connectors!)
     (sg.links || []).forEach((lk, li) => {
       const a = byId[lk.from], b = byId[lk.to];
       if (!a || !b) return;
-      const rev = getBeatReveal(state, lk.beat, 0.65);
+      const revA = getBeatReveal(state, a.nd.beat, 0.55);
+      const revB = getBeatReveal(state, b.nd.beat, 0.55);
+      const rawLk = getBeatReveal(state, lk.beat, 0.65);
+      const rev = Math.min(clamp((revA - 0.14) / 0.86), clamp((revB - 0.14) / 0.86), rawLk);
       if (rev <= 0.01) return;
       const p0 = clipRectEdge(a, b.x + b.w / 2, b.y + b.h / 2, 4);
       const p1 = clipRectEdge(b, a.x + a.w / 2, a.y + a.h / 2, 4);
@@ -1276,10 +1334,15 @@
     const baseY = 468;
     const pivotY = 338;
     const beamHalf = 340;
-    const rev0 = getBeatReveal(state, 0, 0.85);
-    const rev1 = getBeatReveal(state, 1, 0.9);
-    const tiltFactor = Math.max(easeOutCubic(rev0) * 0.38, easeOutCubic(rev1));
-    const tiltRad = (Number(sg.tilt) || 0.3) * 0.14 * tiltFactor + (state.reduced ? 0 : Math.sin(state.t * 1.8) * 0.012);
+    // Drive tilt dynamically from actual revealed left vs right weights (never tilts toward an empty pan!)
+    const sortedLeft = [...(sg.leftWeights || [])].sort((a, b) => Number(a.beat ?? 0) - Number(b.beat ?? 0));
+    const sortedRight = [...(sg.rightWeights || [])].sort((a, b) => Number(a.beat ?? 0) - Number(b.beat ?? 0));
+    const leftMass = sortedLeft.reduce((sum, w) => sum + (Number(w.weight) || 2) * easeOutCubic(getBeatReveal(state, w.beat, 0.55)), 0);
+    const rightMass = sortedRight.reduce((sum, w) => sum + (Number(w.weight) || 2) * easeOutCubic(getBeatReveal(state, w.beat, 0.55)), 0);
+    const totalMass = leftMass + rightMass;
+    const dynamicNorm = totalMass > 0.01 ? ((rightMass - leftMass) / Math.max(2, totalMass)) : 0;
+    const targetTilt = totalMass > 0.01 ? (0.55 * (Number(sg.tilt) || 0.3) * clamp(totalMass / 4, 0, 1) + 0.45 * dynamicNorm) : 0;
+    const tiltRad = targetTilt * 0.16 + (state.reduced ? 0 : Math.sin(state.t * 1.8) * 0.010);
 
     // Fulcrum pedestal
     ctx.save();
@@ -1343,8 +1406,8 @@
       });
     };
 
-    drawPan(lx, ly, sg.leftTitle || "Издержки", sg.leftWeights, "risk");
-    drawPan(rx, ry, sg.rightTitle || "Эффект", sg.rightWeights, "teal");
+    drawPan(lx, ly, sg.leftTitle || "Издержки", sortedLeft, "risk");
+    drawPan(rx, ry, sg.rightTitle || "Эффект", sortedRight, "teal");
     ctx.restore();
 
     drawVoxTakeaway(ctx, sg.takeaway, pal, state, 534);
@@ -1402,16 +1465,19 @@
         const anchorY = cy + (arr.length === 1 ? 0 : (i === 0 ? -48 : 48));
         const endX = isLeft ? x + cardW + 6 : x - 6;
         const endY = y + cardH / 2;
+        const connRev = Math.min(clamp((rev0 - 0.12) / 0.88), clamp((rev - 0.12) / 0.88));
 
-        drawBezierConnector(
-          ctx,
-          { x: anchorX, y: anchorY },
-          { x: (anchorX + endX) / 2, y: anchorY },
-          { x: (anchorX + endX) / 2, y: endY },
-          { x: endX, y: endY },
-          pal,
-          { role: c.role, reveal: rev, width: 2.3, t: state.t, reduced: state.reduced }
-        );
+        if (connRev > 0.01) {
+          drawBezierConnector(
+            ctx,
+            { x: anchorX, y: anchorY },
+            { x: (anchorX + endX) / 2, y: anchorY },
+            { x: (anchorX + endX) / 2, y: endY },
+            { x: endX, y: endY },
+            pal,
+            { role: c.role, reveal: connRev, width: 2.3, t: state.t, reduced: state.reduced }
+          );
+        }
 
         drawCard25D(ctx, x, y, cardW, cardH, pal, {
           radius: 16, role: c.role, leftSpine: true, tinted: isBeatActive(state, c.beat), active: isBeatActive(state, c.beat),

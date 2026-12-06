@@ -26,6 +26,8 @@ from backend.auth import (
     serialize_user,
 )
 from backend.config import (
+    AZURE_SPEECH_KEY,
+    AZURE_SPEECH_REGION,
     BASE_DIR,
     GEMINI_API_KEY,
     GEMINI_PRO_MODEL,
@@ -37,6 +39,7 @@ from backend.config import (
 )
 from backend.db import (
     USE_POSTGRES,
+    add_ip_quota_credits,
     adjust_user_credits,
     db_execute,
     db_query,
@@ -151,9 +154,11 @@ class LectureAIHandler(http.server.SimpleHTTPRequestHandler):
             return self.send_json(200, {
                 "status": "ok",
                 "version": 5,
-                "pipelineRev": "v5.3",
+                "pipelineRev": "v5.4",
                 "dbEngine": "postgres" if USE_POSTGRES else "sqlite",
                 "aiConfigured": bool(GEMINI_API_KEY),
+                "azureTtsConfigured": bool(AZURE_SPEECH_KEY),
+                "azureTtsRegion": AZURE_SPEECH_REGION if AZURE_SPEECH_KEY else "",
                 "proModel": GEMINI_PRO_MODEL,
                 "ttsModel": GEMINI_TTS_MODEL,
                 "ttsVoice": GEMINI_TTS_VOICE,
@@ -323,30 +328,40 @@ class LectureAIHandler(http.server.SimpleHTTPRequestHandler):
             clr_ck = clear_session(self)
             return self.send_json(200, {"authenticated": False}, cookies=[clr_ck])
 
-        # ---- Billing endpoints ----
+        # ---- Billing endpoints (1-click Demo Top-Up works for BOTH guests and signed-in accounts!) ----
         if path == "/api/billing/demo-topup":
             actor = resolve_actor(self)
-            if not actor["user"]:
-                return self.send_json(401, {
-                    "error": "Для покупки пакета генераций войдите в аккаунт — так оплаченные генерации сохранятся на всех устройствах.",
-                    "loginRequired": True,
-                })
+            cookies = [actor["guestCookie"]] if actor["guestCookie"] else []
             pack_id = str(data.get("packageId") or "session_5")
             pack = PACKAGES.get(pack_id)
             if not pack:
-                return self.send_json(400, {"error": "Неизвестный тарифный пакет"})
-            new_bal = adjust_user_credits(
-                actor["user"]["id"],
-                pack["credits"],
-                "pack_purchase_demo",
-                f"{pack['name']} (+{pack['credits']} ген., {pack['price_kzt']} ₸ · демо)",
-            )
+                return self.send_json(400, {"error": "Неизвестный тарифный пакет"}, cookies=cookies)
+            if actor["user"]:
+                new_bal = adjust_user_credits(
+                    actor["user"]["id"],
+                    pack["credits"],
+                    "pack_purchase_demo",
+                    f"{pack['name']} (+{pack['credits']} ген., {pack['price_kzt']} ₸ · демо)",
+                )
+                return self.send_json(200, {
+                    "status": "ok",
+                    "authenticated": True,
+                    "credits": new_bal,
+                    "package": pack,
+                    "ledger": get_user_ledger(actor["user"]["id"]),
+                }, cookies=cookies)
+            if not check_rate_limit(f"demo_topup:{actor['ipHash']}", max_requests=12, window_sec=3600):
+                return self.send_json(429, {"error": "Слишком много демо-пополнений за час. Попробуйте позже."}, cookies=cookies)
+            new_guest = add_ip_quota_credits(actor["ipHash"], pack["credits"])
             return self.send_json(200, {
                 "status": "ok",
-                "credits": new_bal,
+                "authenticated": False,
+                "guestDemo": True,
+                "credits": new_guest["remaining"],
+                "guestQuota": new_guest,
                 "package": pack,
-                "ledger": get_user_ledger(actor["user"]["id"]),
-            })
+                "ledger": [],
+            }, cookies=cookies)
 
         # ---- Main v2 Generation Pipeline (4 Gemini Pro Skills + IP/User Quota + Course Cache) ----
         if path == "/api/generate":

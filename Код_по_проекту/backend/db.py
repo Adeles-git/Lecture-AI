@@ -224,7 +224,7 @@ def get_ip_quota(ip_hash):
     row = db_query("SELECT ip_hash, used_count, max_free, last_used_at FROM ip_quotas WHERE ip_hash = ?", (ip_hash,), fetch="one")
     if row is None:
         return {"used": 0, "limit": GUEST_FREE_GENERATIONS, "remaining": GUEST_FREE_GENERATIONS}
-    limit = GUEST_FREE_GENERATIONS
+    limit = max(GUEST_FREE_GENERATIONS, int(row.get("max_free") or GUEST_FREE_GENERATIONS))
     used = int(row.get("used_count") or 0)
     return {"used": used, "limit": limit, "remaining": max(0, limit - used)}
 
@@ -235,23 +235,59 @@ def increment_ip_quota(ip_hash):
         conn = _open_conn()
         try:
             cur = conn.cursor()
-            cur.execute(_adapt_sql("SELECT used_count FROM ip_quotas WHERE ip_hash = ?"), (ip_hash,))
+            cur.execute(_adapt_sql("SELECT used_count, max_free FROM ip_quotas WHERE ip_hash = ?"), (ip_hash,))
             row = cur.fetchone()
             if row is None:
+                limit = GUEST_FREE_GENERATIONS
+                used = 1
                 cur.execute(
                     _adapt_sql("INSERT INTO ip_quotas (ip_hash, used_count, max_free, last_used_at, created_at) VALUES (?, ?, ?, ?, ?)"),
-                    (ip_hash, 1, GUEST_FREE_GENERATIONS, now, now),
+                    (ip_hash, used, limit, now, now),
                 )
-                used = 1
             else:
-                prev = row["used_count"] if isinstance(row, dict) else row[0]
-                used = int(prev or 0) + 1
+                prev_used = row["used_count"] if isinstance(row, dict) else row[0]
+                prev_max = row["max_free"] if isinstance(row, dict) else row[1]
+                limit = max(GUEST_FREE_GENERATIONS, int(prev_max or GUEST_FREE_GENERATIONS))
+                used = int(prev_used or 0) + 1
                 cur.execute(
                     _adapt_sql("UPDATE ip_quotas SET used_count = ?, max_free = ?, last_used_at = ? WHERE ip_hash = ?"),
-                    (used, GUEST_FREE_GENERATIONS, now, ip_hash),
+                    (used, limit, now, ip_hash),
                 )
             conn.commit()
-            return {"used": used, "limit": GUEST_FREE_GENERATIONS, "remaining": max(0, GUEST_FREE_GENERATIONS - used)}
+            return {"used": used, "limit": limit, "remaining": max(0, limit - used)}
+        finally:
+            conn.close()
+
+
+def add_ip_quota_credits(ip_hash, delta):
+    """Adds demo test generations to a guest IP quota cleanly without resetting used_count."""
+    now = utc_now_iso()
+    add_n = max(1, min(50, int(delta or 5)))
+    with DB_LOCK:
+        conn = _open_conn()
+        try:
+            cur = conn.cursor()
+            cur.execute(_adapt_sql("SELECT used_count, max_free FROM ip_quotas WHERE ip_hash = ?"), (ip_hash,))
+            row = cur.fetchone()
+            if row is None:
+                used = 0
+                limit = GUEST_FREE_GENERATIONS + add_n
+                cur.execute(
+                    _adapt_sql("INSERT INTO ip_quotas (ip_hash, used_count, max_free, last_used_at, created_at) VALUES (?, ?, ?, ?, ?)"),
+                    (ip_hash, used, limit, now, now),
+                )
+            else:
+                prev_used = row["used_count"] if isinstance(row, dict) else row[0]
+                prev_max = row["max_free"] if isinstance(row, dict) else row[1]
+                used = int(prev_used or 0)
+                base_lim = max(GUEST_FREE_GENERATIONS, int(prev_max or GUEST_FREE_GENERATIONS), used)
+                limit = base_lim + add_n
+                cur.execute(
+                    _adapt_sql("UPDATE ip_quotas SET max_free = ?, last_used_at = ? WHERE ip_hash = ?"),
+                    (limit, now, ip_hash),
+                )
+            conn.commit()
+            return {"used": used, "limit": limit, "remaining": max(0, limit - used)}
         finally:
             conn.close()
 

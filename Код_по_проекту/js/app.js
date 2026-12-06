@@ -39,6 +39,13 @@
     authMode: "login",
     mmZoom: 1.0,
     mmPan: { x: 0, y: 0 },
+    mmMobileMode: "tree",        // mobile-only (<=680px): "tree" | "map"
+    mmCam: null,                 // { s, tx, ty, fitScale, minScale, maxScale, W, H }
+    _mmResizeObs: null,
+    _mmOnShow: null,
+    _mmZoomStep: null,
+    _mmZoomTo100: null,
+    _mmZoomFit: null,
     quizPhase: "taking",         // "taking" | "summary" | "review"
     quizIdx: 0,
     quizAnswers: {},
@@ -52,6 +59,8 @@
     audioSessionToken: 0,
     audioBackfillRunning: false,
     sceneAudioInFlight: new Set(),
+    isPseudoFullscreen: false,
+    isPlayerRotated: false,
   };
 
   try {
@@ -186,9 +195,124 @@
     });
   }
 
+  // ---- Dual-Layer Player Fullscreen (Native + iOS Safari CSS Pseudo-Fullscreen + 90° Rotate) ----
+  function isNativeFullscreen() {
+    return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+  }
+
+  function isAnyPlayerFullscreen() {
+    return isNativeFullscreen() || state.isPseudoFullscreen;
+  }
+
+  function syncFullscreenUI() {
+    const active = isAnyPlayerFullscreen();
+    $("fsEnterSvg")?.classList.toggle("hidden", active);
+    $("fsExitSvg")?.classList.toggle("hidden", !active);
+    const fsBtn = $("btnFullscreen");
+    if (fsBtn) {
+      fsBtn.title = active ? "Выйти из полноэкранного режима (F)" : "На весь экран (F)";
+      fsBtn.setAttribute("aria-label", active ? "Выйти из полноэкранного режима" : "На весь экран");
+    }
+    const rotBtn = $("btnRotateFullscreen");
+    if (rotBtn) {
+      rotBtn.classList.toggle("is-active", state.isPlayerRotated);
+      rotBtn.setAttribute("aria-pressed", state.isPlayerRotated ? "true" : "false");
+    }
+    requestAnimationFrame(() => {
+      if (state.motionEngine) state.motionEngine.renderFrame(state.motionEngine.currentTime);
+    });
+  }
+
+  function enterPseudoFullscreen() {
+    state.isPseudoFullscreen = true;
+    state.isPlayerRotated = false;
+    document.body.classList.add("is-player-fullscreen");
+    document.body.classList.remove("is-player-rotated");
+    syncFullscreenUI();
+  }
+
+  function exitPseudoFullscreen() {
+    if (!state.isPseudoFullscreen && !state.isPlayerRotated) return;
+    state.isPseudoFullscreen = false;
+    state.isPlayerRotated = false;
+    document.body.classList.remove("is-player-fullscreen", "is-player-rotated");
+    syncFullscreenUI();
+  }
+
+  function exitPlayerFullscreen() {
+    if (isNativeFullscreen()) {
+      const exitFn = document.exitFullscreen || document.webkitExitFullscreen;
+      if (typeof exitFn === "function") {
+        try { Promise.resolve(exitFn.call(document)).catch(() => {}); } catch (_) {}
+      }
+      try { screen.orientation?.unlock?.(); } catch (_) {}
+    }
+    exitPseudoFullscreen();
+    syncFullscreenUI();
+  }
+
+  function togglePlayerFullscreen() {
+    if (isAnyPlayerFullscreen()) {
+      exitPlayerFullscreen();
+      return;
+    }
+    const col = document.querySelector(".player-column");
+    if (!col) return;
+    // On mobile phones (<=680px), CSS Pseudo-Fullscreen works 100% reliably across iOS Safari,
+    // Chrome iOS, Telegram/in-app WebViews, and Android (with instant 90° rotate even when orientation lock is on!).
+    const isMobileViewport = window.innerWidth <= 680;
+    const reqFs = !isMobileViewport && (col.requestFullscreen || col.webkitRequestFullscreen);
+    if (typeof reqFs === "function") {
+      try {
+        const res = reqFs.call(col);
+        if (res && typeof res.then === "function") {
+          res
+            .then(() => {
+              if (!isNativeFullscreen()) {
+                enterPseudoFullscreen();
+                return;
+              }
+              syncFullscreenUI();
+            })
+            .catch(() => enterPseudoFullscreen());
+        } else {
+          setTimeout(() => {
+            if (!isNativeFullscreen()) enterPseudoFullscreen();
+            else syncFullscreenUI();
+          }, 100);
+        }
+        return;
+      } catch (_) {
+        enterPseudoFullscreen();
+        return;
+      }
+    }
+    enterPseudoFullscreen();
+  }
+
+  function toggleRotateFullscreen() {
+    if (!state.isPseudoFullscreen) return;
+    state.isPlayerRotated = !state.isPlayerRotated;
+    document.body.classList.toggle("is-player-rotated", state.isPlayerRotated);
+    syncFullscreenUI();
+  }
+
+  // ---- Dynamic Mobile Sticky Offsets (auto-tracks topbar + tabs height across A/A+/A++) ----
+  function syncMobileStickyOffsets() {
+    const topbar = document.querySelector(".topbar");
+    const tabsWrap = $("resultTabsStickyWrap");
+    const topH = topbar ? Math.round(topbar.getBoundingClientRect().height) : 54;
+    const tabsH = tabsWrap && tabsWrap.offsetParent !== null ? Math.round(tabsWrap.getBoundingClientRect().height) : 48;
+    const safeTop = Math.max(44, topH);
+    const safeTabsBottom = safeTop + Math.max(36, tabsH);
+    document.documentElement.style.setProperty("--mob-topbar-h", `${safeTop}px`);
+    document.documentElement.style.setProperty("--mob-tabs-bottom", `${safeTabsBottom}px`);
+  }
+
   // ---- Unified Workspace Stage & Slide-Over Drawer (Home <-> Generating <-> Results) ----
   function setWorkspaceStage(stage) {
     const next = stage === "generating" || stage === "results" ? stage : "home";
+    if (next !== "results" && isAnyPlayerFullscreen()) exitPlayerFullscreen();
     state.workspaceStage = next;
     document.body.dataset.stage = next;
     const ws = $("studioWorkspace");
@@ -199,6 +323,7 @@
     if (next === "home" || next === "generating") {
       closeDrawer();
     }
+    requestAnimationFrame(syncMobileStickyOffsets);
   }
 
   function setDrawerTab(tab = "input") {
@@ -245,6 +370,7 @@
     const cycleBtn = $("btnMobileTextCycle");
     if (cycleBtn) cycleBtn.textContent = cfg.label;
     if (state.motionEngine) state.motionEngine.setSubtitleScale(key);
+    requestAnimationFrame(syncMobileStickyOffsets);
   }
 
   function applyContrast(on) {
@@ -255,7 +381,7 @@
       state.motionEngine.highContrast = Boolean(on);
       state.motionEngine.renderFrame(state.motionEngine.currentTime);
     }
-    if (state.currentPkg) renderFullWidthMindMap(state.currentPkg);
+    if (state.currentPkg) renderFullWidthMindMap(state.currentPkg, { preserveView: true });
   }
 
   function applyReducedMotion(on, withToast = false) {
@@ -522,11 +648,12 @@
     state.audioBackfillRunning = true;
     syncSoundButtonUI();
     try {
-      for (let round = 0; round < 2; round++) {
+      const roundDelays = [0, 2600, 4500];
+      for (let round = 0; round < roundDelays.length; round++) {
         const missing = getMissing();
         if (!missing.length || token !== state.audioSessionToken) break;
-        if (round > 0) {
-          await new Promise((r) => setTimeout(r, 2600));
+        if (roundDelays[round] > 0) {
+          await new Promise((r) => setTimeout(r, roundDelays[round]));
           if (token !== state.audioSessionToken) break;
         }
         for (const idx of missing) {
@@ -534,7 +661,7 @@
           if (state.motionEngine?.scenes?.[idx]?.audioBuffer) continue;
           await fetchSingleSceneTts(idx, scenes[idx], lang, providerLock, token, 26000);
           if (token !== state.audioSessionToken) break;
-          await new Promise((r) => setTimeout(r, 700));
+          await new Promise((r) => setTimeout(r, 750));
         }
       }
     } finally {
@@ -689,6 +816,14 @@
       out += escapeHtml(text.slice(last));
       return out;
     };
+
+    const notesGrid = $("notesGrid");
+    if (notesGrid) {
+      notesGrid.dataset.notesMobileView = state.notesMode === "cards" && window.innerWidth <= 680 ? "cards" : "notes";
+    }
+    document.querySelectorAll(".btn-notes-mode").forEach((b) => {
+      b.classList.toggle("active", b.dataset.notesMode === state.notesMode);
+    });
 
     if (state.notesMode === "original") {
       notesEl.innerHTML = `<article class="note-block"><h3>Исходный текст лекции</h3><div class="note-summary-text mt-10" style="white-space:pre-wrap;">${escapeHtml(pkg.originalText || "")}</div></article>`;
@@ -860,15 +995,112 @@
     $("termPopoverBackdrop")?.classList.add("hidden");
   }
 
-  // ---- TAB 3: Full-Width Mind Map (Burgundy & Slate, ZERO Slide Numbers, Floating Popover) ----
-  function renderFullWidthMindMap(pkg) {
+  // ---- TAB 3: Mind Map v5.2 (True CSS-Pixel Camera, Cursor/Center zoomAt, 2-Finger Pinch, Mobile Tree Mode) ----
+  function setMindMapMobileMode(mode) {
+    const next = mode === "map" ? "map" : "tree";
+    state.mmMobileMode = next;
+    const stage = $("mindmapStageFull");
+    if (stage) stage.dataset.mmMobileMode = next;
+    document.querySelectorAll("#mmMobileModeSwitch .btn-mm-mode").forEach((b) => {
+      const active = b.dataset.mmMode === next;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    if (next === "map") {
+      requestAnimationFrame(() => state._mmOnShow?.());
+    }
+  }
+
+  function renderMindMapMobileTree(pkg, mm, branches, branchColors) {
+    const treeEl = $("mindmapTreeContainer");
+    if (!treeEl) return;
+    const scenesLen = pkg.scenes?.length || 1;
+    const rootHtml = `
+      <div class="mm-tree-root">
+        <span class="mm-tree-root-kicker">Главная тема</span>
+        <h3>${escapeHtml(mm.centralTopic || pkg.courseTitle || "Конспект лекции")}</h3>
+        ${mm.centralSummary ? `<p>${escapeHtml(mm.centralSummary)}</p>` : ""}
+      </div>`;
+
+    const branchesHtml = branches
+      .map((br, origIdx) => {
+        const pal = branchColors[origIdx % branchColors.length];
+        const sceneIdx = Math.min(scenesLen - 1, origIdx);
+        const kids = (br.children || []).slice(0, 4);
+        const kidsHtml = kids
+          .map(
+            (ch) => `
+            <div class="mm-tree-child">
+              <button type="button" class="mm-tree-child-btn" aria-expanded="false">
+                <span>${escapeHtml(ch.label || "")}</span>
+                <svg class="mm-tree-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+              <div class="mm-tree-child-detail">
+                <div>${escapeHtml(ch.detail || br.summary || "Ключевое понятие этого раздела.")}</div>
+                <button type="button" class="btn-jump-scene mt-8" data-mm-jump-scene="${sceneIdx}">▶ К сцене видео ${sceneIdx + 1}</button>
+              </div>
+            </div>`
+          )
+          .join("");
+
+        return `
+          <div class="mm-tree-branch is-open" style="--branch-accent:${pal.stroke};">
+            <button type="button" class="mm-tree-branch-head" aria-expanded="true">
+              <div class="mm-tree-branch-title-wrap">
+                <div class="mm-tree-branch-title">${escapeHtml(br.label || "")}</div>
+              </div>
+              <div class="mm-tree-branch-meta">
+                ${kids.length ? `<span class="mm-tree-count">${kids.length}</span>` : ""}
+                <svg class="mm-tree-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
+              </div>
+            </button>
+            <div class="mm-tree-branch-body">
+              ${br.summary ? `<p class="mm-tree-branch-summary">${escapeHtml(br.summary)}</p>` : ""}
+              <div class="mm-tree-branch-actions">
+                <button type="button" class="btn-jump-scene" data-mm-jump-scene="${sceneIdx}">▶ К сцене видео ${sceneIdx + 1}</button>
+              </div>
+              ${kidsHtml ? `<div class="mm-tree-children">${kidsHtml}</div>` : ""}
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    treeEl.innerHTML = `${rootHtml}<div class="mm-tree-branches">${branchesHtml}</div>`;
+
+    treeEl.querySelectorAll(".mm-tree-branch-head").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const card = btn.closest(".mm-tree-branch");
+        if (!card) return;
+        const open = card.classList.toggle("is-open");
+        btn.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+    });
+    treeEl.querySelectorAll(".mm-tree-child-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = btn.closest(".mm-tree-child");
+        if (!item) return;
+        const open = item.classList.toggle("is-open");
+        btn.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+    });
+    treeEl.querySelectorAll("[data-mm-jump-scene]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        jumpToVideoScene(Number(btn.dataset.mmJumpScene) || 0);
+      });
+    });
+  }
+
+  function renderFullWidthMindMap(pkg, { preserveView = false } = {}) {
     const container = $("mindmapContainer");
     const floatCard = $("mindmapFloatingCard");
     if (!container) return;
-    floatCard?.classList.add("hidden");
-    state.mmZoom = 1.0;
-    state.mmPan = { x: 0, y: 0 };
-    if ($("btnZoomReset")) $("btnZoomReset").textContent = "100%";
+    if (state._mmResizeObs) {
+      try { state._mmResizeObs.disconnect(); } catch (_) {}
+      state._mmResizeObs = null;
+    }
+    const prevCam = preserveView && state.mmCam ? { ...state.mmCam } : null;
+    if (!preserveView) floatCard?.classList.add("hidden");
 
     const mm = pkg.mindMap || { centralTopic: pkg.courseTitle, centralSummary: "", branches: [] };
     const branches = (mm.branches || []).slice(0, 6);
@@ -877,13 +1109,18 @@
     const branchColors = isHC
       ? [
           { fill: "#18181B", stroke: "#FB7185", text: "#FFFFFF", link: "#FB7185", childFill: "#09090B" },
+          { fill: "#18181B", stroke: "#2DD4BF", text: "#FFFFFF", link: "#2DD4BF", childFill: "#09090B" },
           { fill: "#18181B", stroke: "#FDE047", text: "#FFFFFF", link: "#FDE047", childFill: "#09090B" },
         ]
       : [
-          { fill: "#FDF2F4", stroke: "#7A1C33", text: "#18181B", link: "#B83353", childFill: "#FFFFFF" },
-          { fill: "#F4F3F1", stroke: "#3F3F46", text: "#18181B", link: "#71717A", childFill: "#FFFFFF" },
-          { fill: "#F9F4F5", stroke: "#9F2B47", text: "#18181B", link: "#9F2B47", childFill: "#FFFFFF" },
+          { fill: "#FDF2F4", stroke: "#7A1C33", text: "#16181D", link: "#B83353", childFill: "#FFFFFF" },
+          { fill: "#EFF7F6", stroke: "#0F766E", text: "#16181D", link: "#0F766E", childFill: "#FFFFFF" },
+          { fill: "#F4F5F8", stroke: "#3F4654", text: "#16181D", link: "#646E82", childFill: "#FFFFFF" },
         ];
+
+    // Always render Mobile Interactive Tree alongside vector SVG (CSS hides Tree strictly on desktop >680px)
+    renderMindMapMobileTree(pkg, mm, branches, branchColors);
+    setMindMapMobileMode(preserveView ? state.mmMobileMode : "tree");
 
     const measure = document.createElement("canvas").getContext("2d");
     const wrap = (txt, maxW, font, maxL = 2) => {
@@ -911,18 +1148,20 @@
       return lines;
     };
 
-    const rightB = branches.filter((_, i) => i % 2 === 0);
-    const leftB = branches.filter((_, i) => i % 2 === 1);
-    const slotH = (b) => Math.max(92, (b.children?.length || 1) * 62 + 28);
-    const sumH = (arr) => arr.reduce((a, b) => a + slotH(b), 0) + Math.max(0, arr.length - 1) * 20;
+    // Preserve original branch index so left-side branches map to their true sceneIdx & color!
+    const indexed = branches.map((b, origIdx) => ({ ...b, _origIdx: origIdx }));
+    const rightB = indexed.filter((b) => b._origIdx % 2 === 0);
+    const leftB = indexed.filter((b) => b._origIdx % 2 === 1);
+    const slotH = (b) => Math.max(96, (b.children?.length || 1) * 64 + 30);
+    const sumH = (arr) => arr.reduce((a, b) => a + slotH(b), 0) + Math.max(0, arr.length - 1) * 22;
 
-    const W = 1520;
-    const H = Math.max(620, Math.max(sumH(leftB), sumH(rightB)) + 110);
+    const W = 1360;
+    const H = Math.max(600, Math.max(sumH(leftB), sumH(rightB)) + 100);
     const cx = W / 2;
     const cy = H / 2;
-    const rootLines = wrap(mm.centralTopic || pkg.courseTitle, 224, "800 14.5px Manrope, sans-serif", 4);
-    const rootW = 256;
-    const rootH = Math.max(82, rootLines.length * 21 + 32);
+    const rootLines = wrap(mm.centralTopic || pkg.courseTitle, 214, "800 16px Manrope, sans-serif", 4);
+    const rootW = 248;
+    const rootH = Math.max(86, rootLines.length * 22 + 34);
 
     const records = [{
       kind: "Главная тема",
@@ -933,71 +1172,74 @@
 
     let paths = "";
     let nodes = "";
+    const scenesLen = pkg.scenes?.length || 1;
 
     const drawSide = (arr, isRight) => {
       if (!arr.length) return;
       const totH = sumH(arr);
       let cursorY = cy - totH / 2;
 
-      arr.forEach((br, idx) => {
+      arr.forEach((br) => {
+        const origIdx = br._origIdx;
         const sh = slotH(br);
-        const pal = branchColors[idx % branchColors.length];
+        const pal = branchColors[origIdx % branchColors.length];
         const sy = cursorY + sh / 2;
-        cursorY += sh + 20;
+        cursorY += sh + 22;
 
-        const sx = isRight ? cx + 310 : cx - 310;
+        const sx = isRight ? cx + 276 : cx - 276;
         const bw = 224;
-        const bLines = wrap(br.label, 192, "700 13px Manrope, sans-serif", 2);
-        const bh = Math.max(54, bLines.length * 18 + 24);
+        const bLines = wrap(br.label, 194, "700 14px Manrope, sans-serif", 2);
+        const bh = Math.max(56, bLines.length * 19 + 24);
 
         const rx1 = isRight ? cx + rootW / 2 : cx - rootW / 2;
         const rx2 = isRight ? sx - bw / 2 : sx + bw / 2;
         const rMid = (rx1 + rx2) / 2;
-        paths += `<path d="M ${rx1},${cy} C ${rMid},${cy} ${rMid},${sy} ${rx2},${sy}" fill="none" stroke="${pal.link}" stroke-width="2.4" stroke-opacity="0.7" />`;
+        paths += `<path d="M ${rx1},${cy} C ${rMid},${cy} ${rMid},${sy} ${rx2},${sy}" fill="none" stroke="${pal.link}" stroke-width="2.4" stroke-opacity="0.72" />`;
 
         const bRecIdx = records.length;
+        const branchSceneIdx = Math.min(scenesLen - 1, origIdx);
         records.push({
           kind: "Ключевой раздел",
           title: br.label,
           body: br.summary || "",
-          sceneIdx: Math.min((pkg.scenes?.length || 1) - 1, idx),
+          sceneIdx: branchSceneIdx,
         });
 
-        const bTspans = bLines.map((ln, li) => `<tspan x="${sx}" y="${sy - ((bLines.length - 1) * 18) / 2 + li * 18 + 4}">${escapeHtml(ln)}</tspan>`).join("");
+        const bTspans = bLines.map((ln, li) => `<tspan x="${sx}" y="${sy - ((bLines.length - 1) * 19) / 2 + li * 19 + 4}">${escapeHtml(ln)}</tspan>`).join("");
         nodes += `
-          <g class="mm-node" data-mm-idx="${bRecIdx}" style="cursor:pointer;">
+          <g class="mm-node" data-mm-idx="${bRecIdx}" tabindex="0" role="button" aria-label="${escapeHtml(br.label)}" style="cursor:pointer;">
             <rect x="${sx - bw / 2}" y="${sy - bh / 2}" width="${bw}" height="${bh}" rx="14" fill="${pal.fill}" stroke="${pal.stroke}" stroke-width="1.8" />
-            <text text-anchor="middle" fill="${pal.text}" font-family="Manrope, Inter, sans-serif" font-size="13" font-weight="700">${bTspans}</text>
+            <text text-anchor="middle" fill="${pal.text}" font-family="Manrope, Inter, sans-serif" font-size="14" font-weight="700">${bTspans}</text>
           </g>`;
 
         const kids = (br.children || []).slice(0, 3);
-        const kStep = 58;
+        const kStep = 60;
         const kBlockH = Math.max(0, (kids.length - 1) * kStep);
         kids.forEach((ch, ki) => {
           const ty = sy - kBlockH / 2 + ki * kStep;
-          const tx = isRight ? sx + 286 : sx - 286;
-          const tw = 200;
-          const cLines = wrap(ch.label, 174, "600 12px Inter, sans-serif", 2);
-          const th = Math.max(42, cLines.length * 16 + 18);
+          const tx = isRight ? sx + 256 : sx - 256;
+          const tw = 208;
+          const cLines = wrap(ch.label, 180, "600 13px Inter, sans-serif", 2);
+          const th = Math.max(44, cLines.length * 17 + 18);
 
           const x1 = isRight ? sx + bw / 2 : sx - bw / 2;
           const x2 = isRight ? tx - tw / 2 : tx + tw / 2;
           const mid = (x1 + x2) / 2;
-          paths += `<path d="M ${x1},${sy} C ${mid},${sy} ${mid},${ty} ${x2},${ty}" fill="none" stroke="${pal.link}" stroke-width="1.6" stroke-dasharray="4 3" stroke-opacity="0.6" />`;
+          paths += `<path d="M ${x1},${sy} C ${mid},${sy} ${mid},${ty} ${x2},${ty}" fill="none" stroke="${pal.link}" stroke-width="1.6" stroke-dasharray="4 3" stroke-opacity="0.62" />`;
 
           const cRecIdx = records.length;
           records.push({
             kind: "Понятие",
             title: ch.label,
             body: ch.detail || "",
-            sceneIdx: Math.min((pkg.scenes?.length || 1) - 1, idx),
+            sceneIdx: branchSceneIdx,
           });
 
-          const cTspans = cLines.map((ln, li) => `<tspan x="${tx}" y="${ty - ((cLines.length - 1) * 16) / 2 + li * 16 + 4}">${escapeHtml(ln)}</tspan>`).join("");
+          const cTspans = cLines.map((ln, li) => `<tspan x="${tx}" y="${ty - ((cLines.length - 1) * 17) / 2 + li * 17 + 4}">${escapeHtml(ln)}</tspan>`).join("");
           nodes += `
-            <g class="mm-node" data-mm-idx="${cRecIdx}" style="cursor:pointer;">
-              <rect x="${tx - tw / 2}" y="${ty - th / 2}" width="${tw}" height="${th}" rx="11" fill="${pal.childFill}" stroke="${pal.stroke}" stroke-width="1.3" />
-              <text text-anchor="middle" fill="${pal.text}" font-family="Inter, sans-serif" font-size="12" font-weight="600">${cTspans}</text>
+            <g class="mm-node" data-mm-idx="${cRecIdx}" tabindex="0" role="button" aria-label="${escapeHtml(ch.label)}" style="cursor:pointer;">
+              <rect x="${tx - tw / 2}" y="${ty - th / 2}" width="${tw}" height="${th}" rx="11" fill="${pal.childFill}" stroke="${pal.stroke}" stroke-width="1.35" />
+              <text text-anchor="middle" fill="${pal.text}" font-family="Inter, sans-serif" font-size="13" font-weight="600">${cTspans}</text>
             </g>`;
         });
       });
@@ -1006,81 +1248,298 @@
     drawSide(rightB, true);
     drawSide(leftB, false);
 
-    const rootTspans = rootLines.map((ln, li) => `<tspan x="${cx}" y="${cy - ((rootLines.length - 1) * 21) / 2 + li * 21 + 5}">${escapeHtml(ln)}</tspan>`).join("");
+    const rootTspans = rootLines.map((ln, li) => `<tspan x="${cx}" y="${cy - ((rootLines.length - 1) * 22) / 2 + li * 22 + 5}">${escapeHtml(ln)}</tspan>`).join("");
     const rootFill = isHC ? "#FB7185" : "#6E1D2E";
     const rootText = isHC ? "#09090B" : "#FFFFFF";
 
+    // Live SVG uses TRUE CSS pixels (no viewBox live -> 1:1 pan without lag!). data-vb-w/h restored on export!
     container.innerHTML = `
-      <svg id="mindmapSvg" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" style="background:transparent;">
+      <svg id="mindmapSvg" width="100%" height="100%" data-vb-w="${W}" data-vb-h="${H}" xmlns="http://www.w3.org/2000/svg" style="background:transparent;">
         <g id="mmViewport">
           ${paths}
-          <g class="mm-node" data-mm-idx="0" style="cursor:pointer;">
+          <g class="mm-node" data-mm-idx="0" tabindex="0" role="button" aria-label="${escapeHtml(mm.centralTopic || pkg.courseTitle)}" style="cursor:pointer;">
             <rect x="${cx - rootW / 2}" y="${cy - rootH / 2}" width="${rootW}" height="${rootH}" rx="18" fill="${rootFill}" />
-            <text text-anchor="middle" fill="${rootText}" font-family="Manrope, sans-serif" font-size="15" font-weight="800">${rootTspans}</text>
+            <text text-anchor="middle" fill="${rootText}" font-family="Manrope, sans-serif" font-size="16" font-weight="800">${rootTspans}</text>
           </g>
           ${nodes}
         </g>
       </svg>`;
 
-    // Click node -> open floating card (does NOT shrink map area)
+    const openNodeCard = (nodeEl) => {
+      const rec = records[Number(nodeEl?.dataset?.mmIdx)];
+      if (!rec || !floatCard) return;
+      $("mindmapFloatingBody").innerHTML = `
+        <span class="step-badge">${escapeHtml(rec.kind)}</span>
+        <h4>${escapeHtml(rec.title)}</h4>
+        <p>${escapeHtml(rec.body || "Ключевой элемент темы лекции.")}</p>
+        <button type="button" class="btn-outline-sm mt-10" id="btnMmJumpVideo">Открыть в видео</button>`;
+      floatCard.classList.remove("hidden");
+      $("btnMmJumpVideo")?.addEventListener("click", () => jumpToVideoScene(rec.sceneIdx || 0));
+    };
+
+    // Keyboard activation on nodes
     container.querySelectorAll(".mm-node").forEach((g) => {
-      g.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const rec = records[Number(g.dataset.mmIdx)];
-        if (!rec || !floatCard) return;
-        $("mindmapFloatingBody").innerHTML = `
-          <span class="step-badge">${escapeHtml(rec.kind)}</span>
-          <h4>${escapeHtml(rec.title)}</h4>
-          <p>${escapeHtml(rec.body || "Ключевой элемент темы лекции.")}</p>
-          <button type="button" class="btn-outline-sm mt-10" id="btnMmJumpVideo">Открыть в видео</button>`;
-        floatCard.classList.remove("hidden");
-        $("btnMmJumpVideo")?.addEventListener("click", () => jumpToVideoScene(rec.sceneIdx || 0));
+      g.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openNodeCard(g);
+        }
       });
     });
 
-    // Center-pivot Pan & Zoom bindings (setPointerCapture -> zero leaked window listeners!)
+    // ---- True CSS-Pixel Camera Engine (Exact zoomAt Pivot + 1:1 Pan + 2-Finger Pinch + ResizeObserver) ----
     const svgEl = $("mindmapSvg");
-    let dragging = false;
-    let moved = false;
-    let startPt = { x: 0, y: 0 };
+    const cam = {
+      s: prevCam ? prevCam.s : 1,
+      tx: prevCam ? prevCam.tx : 0,
+      ty: prevCam ? prevCam.ty : 0,
+      fitScale: prevCam ? prevCam.fitScale : 0.8,
+      minScale: 0.2,
+      maxScale: 2.6,
+      W,
+      H,
+      initialized: Boolean(prevCam),
+    };
+    state.mmCam = cam;
+
+    const getBox = () => {
+      const r = svgEl?.getBoundingClientRect();
+      return r && r.width > 20 && r.height > 20 ? r : null;
+    };
+
+    const clampPan = (box) => {
+      if (!box) return;
+      const margin = Math.min(90, box.width * 0.22);
+      const minTx = margin - W * cam.s;
+      const maxTx = box.width - margin;
+      const minTy = margin - H * cam.s;
+      const maxTy = box.height - margin;
+      cam.tx = Math.max(minTx, Math.min(maxTx, cam.tx));
+      cam.ty = Math.max(minTy, Math.min(maxTy, cam.ty));
+    };
+
     const applyTransform = () => {
       const vp = $("mmViewport");
       if (vp) {
-        vp.setAttribute(
-          "transform",
-          `translate(${(cx + state.mmPan.x).toFixed(1)} ${(cy + state.mmPan.y).toFixed(1)}) scale(${state.mmZoom.toFixed(3)}) translate(${(-cx).toFixed(1)} ${(-cy).toFixed(1)})`
-        );
+        vp.setAttribute("transform", `translate(${cam.tx.toFixed(2)} ${cam.ty.toFixed(2)}) scale(${cam.s.toFixed(4)})`);
       }
-      if ($("btnZoomReset")) $("btnZoomReset").textContent = `${Math.round(state.mmZoom * 100)}%`;
+      state.mmZoom = cam.s;
+      state.mmPan = { x: cam.tx, y: cam.ty };
+      if ($("btnZoomReset")) $("btnZoomReset").textContent = `${Math.round(cam.s * 100)}%`;
+      if ($("btnZoomIn")) $("btnZoomIn").disabled = cam.s >= cam.maxScale - 0.005;
+      if ($("btnZoomOut")) $("btnZoomOut").disabled = cam.s <= cam.minScale + 0.005;
     };
-    svgEl?.addEventListener("pointerdown", (e) => {
-      if (e.target.closest(".mm-node")) return;
-      dragging = true;
-      moved = false;
-      startPt = { x: e.clientX - state.mmPan.x, y: e.clientY - state.mmPan.y };
-      try { svgEl.setPointerCapture(e.pointerId); } catch (_) {}
-    });
-    svgEl?.addEventListener("pointermove", (e) => {
-      if (!dragging) return;
-      const nx = e.clientX - startPt.x;
-      const ny = e.clientY - startPt.y;
-      if (Math.abs(nx - state.mmPan.x) > 3 || Math.abs(ny - state.mmPan.y) > 3) moved = true;
-      state.mmPan = { x: nx, y: ny };
+
+    const fitToViewport = () => {
+      const box = getBox();
+      if (!box) return false;
+      const isMob = box.width <= 680;
+      const padX = isMob ? 16 : 36;
+      const padY = isMob ? 58 : 44;
+      const fitS = Math.max(0.2, Math.min(1.25, Math.min((box.width - padX * 2) / W, (box.height - padY * 2) / H)));
+      cam.fitScale = fitS;
+      cam.minScale = Math.max(0.18, Math.min(0.45, fitS * 0.65));
+      cam.s = fitS;
+      cam.tx = (box.width - W * fitS) / 2;
+      cam.ty = (box.height - H * fitS) / 2;
+      cam.lastBoxW = box.width;
+      cam.initialized = true;
       applyTransform();
+      return true;
+    };
+
+    const zoomAt = (nextScale, sx, sy) => {
+      const box = getBox();
+      if (!box) return;
+      if (!cam.initialized) fitToViewport();
+      const px = typeof sx === "number" ? sx : box.width / 2;
+      const py = typeof sy === "number" ? sy : box.height / 2;
+      const wx = (px - cam.tx) / cam.s;
+      const wy = (py - cam.ty) / cam.s;
+      const ns = Math.max(cam.minScale, Math.min(cam.maxScale, nextScale));
+      cam.s = ns;
+      cam.tx = px - wx * ns;
+      cam.ty = py - wy * ns;
+      clampPan(box);
+      applyTransform();
+    };
+
+    const zoomTo100 = () => {
+      const box = getBox();
+      if (!box) return;
+      if (!cam.initialized) fitToViewport();
+      // Zoom smoothly to exact 1:1 CSS pixels around the current viewport center
+      zoomAt(1.0, box.width / 2, box.height / 2);
+    };
+
+    // Unified Pointer Map: 1-finger 1:1 pan from ANYWHERE (including nodes!) + 2-finger pinch-to-zoom + 6px tap threshold
+    const activePointers = new Map();
+    let tapStart = null;
+    let panOrigin = { tx: 0, ty: 0 };
+    let dragMoved = false;
+    let pinchActive = false;
+    let pinchDist = 1;
+    let pinchMid = { x: 0, y: 0 };
+    let pinchStartCam = { s: 1, tx: 0, ty: 0 };
+
+    const initPinchState = () => {
+      const box = getBox();
+      if (!box || activePointers.size < 2) return;
+      const pts = Array.from(activePointers.values());
+      const p1 = pts[0];
+      const p2 = pts[1];
+      pinchActive = true;
+      dragMoved = true;
+      pinchDist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+      pinchMid = { x: (p1.x + p2.x) / 2 - box.left, y: (p1.y + p2.y) / 2 - box.top };
+      pinchStartCam = { s: cam.s, tx: cam.tx, ty: cam.ty };
+    };
+
+    svgEl?.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      if (!cam.initialized) fitToViewport();
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      try { svgEl.setPointerCapture(e.pointerId); } catch (_) {}
+
+      if (activePointers.size === 1) {
+        pinchActive = false;
+        dragMoved = false;
+        tapStart = { x: e.clientX, y: e.clientY, nodeEl: e.target.closest(".mm-node") };
+        panOrigin = { tx: cam.tx, ty: cam.ty };
+      } else if (activePointers.size === 2) {
+        initPinchState();
+      }
     });
-    svgEl?.addEventListener("pointerup", (e) => {
-      if (dragging && !moved) floatCard?.classList.add("hidden");
-      dragging = false;
+
+    svgEl?.addEventListener("pointermove", (e) => {
+      if (!activePointers.has(e.pointerId)) return;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const box = getBox();
+      if (!box) return;
+
+      if (activePointers.size >= 2) {
+        if (!pinchActive) initPinchState();
+        const pts = Array.from(activePointers.values());
+        const p1 = pts[0];
+        const p2 = pts[1];
+        const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+        const midX = (p1.x + p2.x) / 2 - box.left;
+        const midY = (p1.y + p2.y) / 2 - box.top;
+        const worldX = (pinchMid.x - pinchStartCam.tx) / pinchStartCam.s;
+        const worldY = (pinchMid.y - pinchStartCam.ty) / pinchStartCam.s;
+        const ns = Math.max(cam.minScale, Math.min(cam.maxScale, pinchStartCam.s * (dist / pinchDist)));
+        cam.s = ns;
+        cam.tx = midX - worldX * ns;
+        cam.ty = midY - worldY * ns;
+        clampPan(box);
+        applyTransform();
+        return;
+      }
+
+      if (activePointers.size === 1 && !pinchActive && tapStart) {
+        const dx = e.clientX - tapStart.x;
+        const dy = e.clientY - tapStart.y;
+        if (Math.hypot(dx, dy) > 6) dragMoved = true;
+        if (dragMoved) {
+          cam.tx = panOrigin.tx + dx;
+          cam.ty = panOrigin.ty + dy;
+          clampPan(box);
+          applyTransform();
+        }
+      }
+    });
+
+    const handlePointerEnd = (e) => {
+      if (!activePointers.has(e.pointerId)) return;
+      const wasTap = e.type === "pointerup" && activePointers.size === 1 && !dragMoved && !pinchActive;
+      const tappedNode = tapStart?.nodeEl || null;
+      activePointers.delete(e.pointerId);
       try { svgEl.releasePointerCapture(e.pointerId); } catch (_) {}
-    });
+
+      if (activePointers.size === 1) {
+        // Re-anchor smoothly to remaining finger after 2-finger pinch so canvas never jumps!
+        const [rem] = activePointers.values();
+        pinchActive = false;
+        dragMoved = true;
+        tapStart = { x: rem.x, y: rem.y, nodeEl: null };
+        panOrigin = { tx: cam.tx, ty: cam.ty };
+      } else if (activePointers.size === 0) {
+        pinchActive = false;
+        tapStart = null;
+      }
+
+      if (wasTap) {
+        if (tappedNode) openNodeCard(tappedNode);
+        else floatCard?.classList.add("hidden");
+      }
+    };
+
+    svgEl?.addEventListener("pointerup", handlePointerEnd);
+    svgEl?.addEventListener("pointercancel", handlePointerEnd);
+
+    // Wheel & Mac Trackpad: Pinch/Vertical Wheel zooms to cursor; 2-finger horizontal swipe pans naturally!
     svgEl?.addEventListener("wheel", (e) => {
       e.preventDefault();
-      state.mmZoom = Math.max(0.55, Math.min(2.2, state.mmZoom + (e.deltaY < 0 ? 0.1 : -0.1)));
-      applyTransform();
+      const box = getBox();
+      if (!box) return;
+      if (!cam.initialized) fitToViewport();
+      const mult = e.deltaMode === 1 ? 18 : e.deltaMode === 2 ? 400 : 1;
+      const dx = e.deltaX * mult;
+      const dy = e.deltaY * mult;
+      const isZoomIntent = e.ctrlKey || e.metaKey || (Math.abs(dx) < 2 && Math.abs(dy) >= 2);
+      if (isZoomIntent) {
+        const sens = (e.ctrlKey || e.metaKey) ? 0.01 : 0.0022;
+        const factor = Math.max(0.78, Math.min(1.28, Math.exp(-dy * sens)));
+        zoomAt(cam.s * factor, e.clientX - box.left, e.clientY - box.top);
+      } else {
+        cam.tx -= dx;
+        cam.ty -= dy;
+        clampPan(box);
+        applyTransform();
+      }
     }, { passive: false });
 
     state._applyMmTransform = applyTransform;
-    applyTransform();
+    state._mmZoomStep = (mult) => {
+      const box = getBox();
+      if (!box) return;
+      zoomAt(cam.s * mult, box.width / 2, box.height / 2);
+    };
+    state._mmZoomTo100 = zoomTo100;
+    state._mmZoomFit = () => fitToViewport();
+    state._mmOnShow = () => {
+      const box = getBox();
+      if (!box) return;
+      if (!cam.initialized || Math.abs(box.width - (cam.lastBoxW || 0)) > 120) {
+        fitToViewport();
+      } else {
+        clampPan(box);
+        applyTransform();
+      }
+    };
+
+    // ResizeObserver fixes hidden-tab 0x0 initial mount & responsive viewport transitions seamlessly!
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(() => {
+        const box = getBox();
+        if (!box) return;
+        if (!cam.initialized || Math.abs(box.width - (cam.lastBoxW || 0)) > 120) {
+          fitToViewport();
+        } else {
+          clampPan(box);
+          applyTransform();
+        }
+      });
+      ro.observe(container);
+      state._mmResizeObs = ro;
+    }
+
+    if (!cam.initialized) {
+      if (!fitToViewport()) applyTransform();
+    } else {
+      clampPan(getBox());
+      applyTransform();
+    }
   }
 
   // ---- TAB 4: Exam Quiz v5.1 (1-Screen Focus-Only FSM: taking -> summary -> review + AI New Questions) ----
@@ -1118,6 +1577,24 @@
     return questions.map((_, i) => i);
   }
 
+  function syncQuizScroll({ resetBody = false } = {}) {
+    if (!resetBody) return;
+    if (window.innerWidth > 680) {
+      const pane = $("quizBodyPane");
+      if (pane) pane.scrollTop = 0;
+      return;
+    }
+    const quizTab = $("tab-quiz");
+    if (!quizTab || !quizTab.classList.contains("active")) return;
+    const tabsBottom = parseInt(getComputedStyle(document.documentElement).getPropertyValue("--mob-tabs-bottom"), 10) || 104;
+    const shell = quizTab.querySelector(".quiz-shell");
+    if (!shell) return;
+    const targetTop = Math.max(0, Math.round(shell.getBoundingClientRect().top + window.scrollY - tabsBottom - 4));
+    if (window.scrollY > targetTop + 2) {
+      window.scrollTo({ top: targetTop, behavior: "instant" });
+    }
+  }
+
   function stepQuizIndex(delta) {
     const questions = state.currentPkg?.quiz || [];
     if (!questions.length || state.quizRegenerating) return;
@@ -1127,7 +1604,7 @@
     const nextPos = basePos + delta;
     if (nextPos >= 0 && nextPos < visible.length) {
       state.quizIdx = visible[nextPos];
-      syncQuizUI();
+      syncQuizUI({ resetScroll: true });
     }
   }
 
@@ -1136,7 +1613,7 @@
     if (!questions.length || state.quizRegenerating) return;
     state.quizPhase = "summary";
     state.quizReviewFilter = "all";
-    syncQuizUI();
+    syncQuizUI({ resetScroll: true });
   }
 
   function buildQuizCardHtml(q, qIdx, total) {
@@ -1216,7 +1693,7 @@
       const merged = [...state.quizSeenStems, ...(pkg?.quiz || []).map((q) => q.question).filter(Boolean)];
       state.quizSeenStems = Array.from(new Set(merged)).slice(-24);
     }
-    syncQuizUI();
+    syncQuizUI({ resetScroll: true });
   }
 
   async function regenerateQuizQuestions() {
@@ -1259,7 +1736,7 @@
     }
   }
 
-  function syncQuizUI() {
+  function syncQuizUI({ resetScroll = false } = {}) {
     const questions = state.currentPkg?.quiz || [];
     const total = questions.length;
     const navEl = $("quizNavPills");
@@ -1317,19 +1794,21 @@
       progLine.style.width = `${pct}%`;
     }
     if (scoreBox) {
+      const isCompact = window.innerWidth <= 680;
       if (isGradedPhase) {
-        scoreBox.textContent = `Верно: ${stats.correct}/${total} (${stats.pct}%)`;
+        scoreBox.textContent = isCompact ? `${stats.correct}/${total} · ${stats.pct}%` : `Верно: ${stats.correct}/${total} (${stats.pct}%)`;
         scoreBox.style.borderColor = stats.issues === 0 ? "var(--success)" : "var(--primary)";
         scoreBox.style.color = stats.issues === 0 ? "var(--success)" : "var(--primary)";
       } else {
-        scoreBox.textContent = `Отвечено: ${stats.answered} / ${total}`;
+        scoreBox.textContent = isCompact ? `${stats.answered}/${total}` : `Отвечено: ${stats.answered} / ${total}`;
         scoreBox.style.borderColor = "";
         scoreBox.style.color = "";
       }
     }
 
-    // Top Pinned 1..N Navigator Dots (always clickable — clicking in summary jumps straight into Review!)
+    // Top Pinned 1..N Navigator Dots (preserves scrollLeft & centers active pill horizontally without hijacking vertical scroll!)
     if (navEl) {
+      const prevScrollLeft = navEl.scrollLeft;
       navEl.innerHTML = questions
         .map((q, i) => {
           const isCur = state.quizPhase !== "summary" && i === state.quizIdx;
@@ -1346,6 +1825,12 @@
           return `<button type="button" class="quiz-nav-dot ${isCur ? "is-current" : ""} ${stCls} ${isDim ? "is-dimmed" : ""}" data-nav-q="${i}" title="Вопрос ${i + 1}">${i + 1}</button>`;
         })
         .join("");
+      navEl.scrollLeft = prevScrollLeft;
+      const curDot = navEl.querySelector(".quiz-nav-dot.is-current");
+      if (curDot) {
+        const targetLeft = curDot.offsetLeft - (navEl.clientWidth - curDot.offsetWidth) / 2;
+        navEl.scrollLeft = Math.max(0, Math.min(navEl.scrollWidth - navEl.clientWidth, targetLeft));
+      }
       navEl.querySelectorAll("[data-nav-q]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const qi = Number(btn.dataset.navQ) || 0;
@@ -1356,7 +1841,7 @@
             state.quizReviewFilter = "all";
           }
           state.quizIdx = qi;
-          syncQuizUI();
+          syncQuizUI({ resetScroll: true });
         });
       });
     }
@@ -1440,6 +1925,10 @@
       if (kbdHint) {
         kbdHint.textContent = isReview ? "← → · Esc к итогу" : "← → · 1–4";
       }
+    }
+
+    if (resetScroll) {
+      syncQuizScroll({ resetBody: true });
     }
   }
 
@@ -1563,12 +2052,14 @@
   function exportMindMap(asPng = true) {
     const svg = $("mindmapSvg");
     if (!svg) return;
+    const vbW = Number(svg.dataset.vbW) || 1360;
+    const vbH = Number(svg.dataset.vbH) || 600;
     const clone = svg.cloneNode(true);
+    clone.setAttribute("viewBox", `0 0 ${vbW} ${vbH}`);
+    clone.setAttribute("width", String(vbW));
+    clone.setAttribute("height", String(vbH));
     clone.querySelector("#mmViewport")?.removeAttribute("transform");
     const isHC = document.body.classList.contains("high-contrast");
-    const vb = (svg.getAttribute("viewBox") || "0 0 1520 620").split(/\s+/).map(Number);
-    const vbW = vb[2] || 1520;
-    const vbH = vb[3] || 620;
     const xml = new XMLSerializer().serializeToString(clone);
     if (!asPng) {
       downloadBlob(new Blob([xml], { type: "image/svg+xml;charset=utf-8" }), "mindmap.svg");
@@ -1638,18 +2129,36 @@
       if (sc) fetchSingleSceneTts(sceneIdx, sc, lang, "edge_neural", state.audioSessionToken, 24000);
     };
 
-    // Player controls + Keyboard shortcuts
+    // Player controls + Dual-Layer Fullscreen + Keyboard shortcuts
     $("btnPlayPause")?.addEventListener("click", () => state.motionEngine.togglePlay());
     $("canvasWrapper")?.addEventListener("click", () => state.motionEngine.togglePlay());
     $("canvasWrapper")?.addEventListener("dblclick", () => {
-      const col = document.querySelector(".player-column");
-      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-      else col?.requestFullscreen?.().catch(() => {});
+      if (window.innerWidth > 680 || window.matchMedia?.("(pointer: fine)").matches) {
+        togglePlayerFullscreen();
+      }
     });
-    $("btnFullscreen")?.addEventListener("click", () => {
-      const col = document.querySelector(".player-column");
-      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-      else col?.requestFullscreen?.().catch(() => {});
+    $("btnFullscreen")?.addEventListener("click", togglePlayerFullscreen);
+    $("btnExitFullscreen")?.addEventListener("click", exitPlayerFullscreen);
+    $("btnRotateFullscreen")?.addEventListener("click", toggleRotateFullscreen);
+    const onNativeFsChange = () => {
+      if (!isNativeFullscreen()) {
+        try { screen.orientation?.unlock?.(); } catch (_) {}
+      }
+      syncFullscreenUI();
+    };
+    document.addEventListener("fullscreenchange", onNativeFsChange);
+    document.addEventListener("webkitfullscreenchange", onNativeFsChange);
+    window.addEventListener("resize", () => {
+      if (state.isPlayerRotated && window.innerWidth > window.innerHeight) {
+        state.isPlayerRotated = false;
+        document.body.classList.remove("is-player-rotated");
+        syncFullscreenUI();
+      }
+      if (window.innerWidth > 680 && state.notesMode === "cards") {
+        state.notesMode = "ready";
+        if (state.currentPkg) renderNotesAndGlossary(state.currentPkg);
+      }
+      syncMobileStickyOffsets();
     });
     $("btnPrevScene")?.addEventListener("click", () => {
       const info = state.motionEngine.getSceneAtTime(state.motionEngine.currentTime);
@@ -1857,19 +2366,44 @@
     document.querySelectorAll(".result-tab").forEach((tab) => {
       tab.addEventListener("click", () => {
         const target = tab.dataset.tab;
-        if (target !== "animation") state.motionEngine.pause();
+        if (target !== "animation") {
+          state.motionEngine.pause();
+          if (isAnyPlayerFullscreen()) exitPlayerFullscreen();
+        }
         document.querySelectorAll(".result-tab").forEach((t) => t.classList.toggle("active", t === tab));
         document.querySelectorAll(".result-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${target}`));
         updateResultTabSlider();
+        requestAnimationFrame(() => {
+          syncMobileStickyOffsets();
+          if (target === "mindmap") state._mmOnShow?.();
+        });
       });
     });
 
     // Notes controls (decoupled glossary search -> NEVER wipes notes scroll position!)
     document.querySelectorAll(".btn-notes-mode").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.notesMode = btn.dataset.notesMode;
+        const nextMode = btn.dataset.notesMode || "ready";
+        state.notesMode = nextMode;
+        if (nextMode === "cards") {
+          state.flashcardsOpen = true;
+          state.flashcardFlipped = false;
+        }
         document.querySelectorAll(".btn-notes-mode").forEach((b) => b.classList.toggle("active", b === btn));
         if (state.currentPkg) renderNotesAndGlossary(state.currentPkg);
+        if (window.innerWidth > 680) {
+          const nc = $("notesContent");
+          if (nc) nc.scrollTop = 0;
+        } else {
+          const tabsBottom = parseInt(getComputedStyle(document.documentElement).getPropertyValue("--mob-tabs-bottom"), 10) || 104;
+          const notesTab = $("tab-notes");
+          if (notesTab) {
+            const targetTop = Math.max(0, Math.round(notesTab.getBoundingClientRect().top + window.scrollY - tabsBottom - 2));
+            if (window.scrollY > targetTop + 4) {
+              window.scrollTo({ top: targetTop, behavior: "instant" });
+            }
+          }
+        }
       });
     });
     $("glossarySearchInput")?.addEventListener("input", (e) => {
@@ -1884,15 +2418,19 @@
     $("btnClosePopover")?.addEventListener("click", closeTermPopover);
     $("termPopoverBackdrop")?.addEventListener("click", closeTermPopover);
 
-    // Mind Map HUD controls (center-pivot zoom + Fit)
-    const resetMmView = () => { state.mmZoom = 1.0; state.mmPan = { x: 0, y: 0 }; state._applyMmTransform?.(); };
-    $("btnZoomIn")?.addEventListener("click", () => { state.mmZoom = Math.min(2.2, state.mmZoom + 0.15); state._applyMmTransform?.(); });
-    $("btnZoomOut")?.addEventListener("click", () => { state.mmZoom = Math.max(0.55, state.mmZoom - 0.15); state._applyMmTransform?.(); });
-    $("btnZoomReset")?.addEventListener("click", resetMmView);
-    $("btnZoomFit")?.addEventListener("click", resetMmView);
+    // Mind Map HUD controls (Exact viewport-center zoomAt, distinct 100% vs Fit, Mobile [Дерево | Схема])
+    $("btnZoomIn")?.addEventListener("click", () => state._mmZoomStep?.(1.25));
+    $("btnZoomOut")?.addEventListener("click", () => state._mmZoomStep?.(0.8));
+    $("btnZoomReset")?.addEventListener("click", () => state._mmZoomTo100?.());
+    $("btnZoomFit")?.addEventListener("click", () => state._mmZoomFit?.());
     $("btnDownloadSvg")?.addEventListener("click", () => exportMindMap(false));
     $("btnDownloadPng")?.addEventListener("click", () => exportMindMap(true));
+    $("btnDownloadSvgMob")?.addEventListener("click", () => exportMindMap(false));
+    $("btnDownloadPngMob")?.addEventListener("click", () => exportMindMap(true));
     $("btnCloseMmCard")?.addEventListener("click", () => $("mindmapFloatingCard")?.classList.add("hidden"));
+    document.querySelectorAll("#mmMobileModeSwitch .btn-mm-mode").forEach((btn) => {
+      btn.addEventListener("click", () => setMindMapMobileMode(btn.dataset.mmMode));
+    });
 
     // Quiz v5.1 controls (Focus-Only FSM: taking -> summary -> review + Arrows + New Questions)
     $("btnQuizPrev")?.addEventListener("click", () => stepQuizIndex(-1));
@@ -1900,7 +2438,7 @@
     $("btnQuizSubmit")?.addEventListener("click", submitFullQuiz);
     $("btnQuizBackSummary")?.addEventListener("click", () => {
       state.quizPhase = "summary";
-      syncQuizUI();
+      syncQuizUI({ resetScroll: true });
     });
     $("btnResetQuiz")?.addEventListener("click", () => { if (state.currentPkg) renderQuiz(state.currentPkg, { keepSeen: true }); });
     $("btnQuizRestartSummary")?.addEventListener("click", () => { if (state.currentPkg) renderQuiz(state.currentPkg, { keepSeen: true }); });
@@ -1910,7 +2448,7 @@
       state.quizPhase = "review";
       state.quizReviewFilter = "all";
       state.quizIdx = 0;
-      syncQuizUI();
+      syncQuizUI({ resetScroll: true });
     });
     $("btnQuizReviewErrors")?.addEventListener("click", () => {
       const qs = state.currentPkg?.quiz || [];
@@ -1929,7 +2467,7 @@
         state.quizPhase = "taking";
         state.quizReviewFilter = "all";
         state.quizIdx = firstErr;
-        syncQuizUI();
+        syncQuizUI({ resetScroll: true });
       }
     });
     $("btnQuizFilterErrors")?.addEventListener("click", () => {
@@ -1937,7 +2475,7 @@
       const qs = state.currentPkg?.quiz || [];
       const vis = getVisibleQuizIndices(qs);
       if (!vis.includes(state.quizIdx)) state.quizIdx = vis[0] ?? 0;
-      syncQuizUI();
+      syncQuizUI({ resetScroll: true });
     });
 
     // Keyboard shortcuts when Quiz tab is active (cleanly guards focused buttons!)
@@ -1963,7 +2501,7 @@
       } else if (e.key === "Escape" && state.quizPhase === "review") {
         e.preventDefault();
         state.quizPhase = "summary";
-        syncQuizUI();
+        syncQuizUI({ resetScroll: true });
       } else if (e.key === "Enter" && !e.target?.closest?.("button, a")) {
         e.preventDefault();
         if (state.quizPhase === "taking") {
@@ -1976,7 +2514,7 @@
           const vis = getVisibleQuizIndices(state.currentPkg.quiz);
           if (vis.indexOf(state.quizIdx) >= vis.length - 1) {
             state.quizPhase = "summary";
-            syncQuizUI();
+            syncQuizUI({ resetScroll: true });
           } else {
             stepQuizIndex(1);
           }
@@ -2063,9 +2601,14 @@
           return;
         }
         if (!ok) { showToast(data.error || "Ошибка пополнения.", "error"); return; }
-        if (state.user) state.user.credits = data.credits;
+        if (state.authenticated && state.user) {
+          state.user.credits = data.credits;
+        } else if (data.guestQuota) {
+          state.guestQuota = data.guestQuota;
+        }
         renderAuthUI();
-        openBillingModal();
+        if (state.authenticated) openBillingModal();
+        else closeAllModals();
         showToast(`Начислено +${data.package.credits} генераций (демо-режим).`, "success");
       });
     });
@@ -2194,7 +2737,15 @@
       m.addEventListener("click", (e) => { if (e.target === m) closeAllModals(); });
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") { closeAllModals(); closeTermPopover(); closeDrawer(); }
+      if (e.key === "Escape") {
+        if (state.isPseudoFullscreen) {
+          exitPlayerFullscreen();
+          return;
+        }
+        closeAllModals();
+        closeTermPopover();
+        closeDrawer();
+      }
     });
 
     // Handle Google OAuth return notices

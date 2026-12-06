@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/styles.css?v=5.1" />
+  <link rel="stylesheet" href="css/styles.css?v=5.2" />
 </head>
 <body>
   <!-- ПАРЯЩАЯ СТЕКЛЯННАЯ ШАПКА (56px · Cal.com × Linear × Cursor) -->
@@ -301,18 +301,27 @@
       </div>
 
       <!-- 4 вкладки со скользящим GPU-индикатором (Linear) -->
-      <div class="result-tabs no-print" id="resultTabsBar" role="tablist">
-        <span class="tab-slider-pill" id="resultTabSlider" aria-hidden="true"></span>
-        <button type="button" class="result-tab active" data-tab="animation" role="tab">Видео</button>
-        <button type="button" class="result-tab" data-tab="notes" role="tab">Конспект</button>
-        <button type="button" class="result-tab" data-tab="mindmap" role="tab">Mind Map</button>
-        <button type="button" class="result-tab" data-tab="quiz" role="tab">Тест</button>
+      <div class="result-tabs-sticky-wrap no-print" id="resultTabsStickyWrap">
+        <div class="result-tabs" id="resultTabsBar" role="tablist">
+          <span class="tab-slider-pill" id="resultTabSlider" aria-hidden="true"></span>
+          <button type="button" class="result-tab active" data-tab="animation" role="tab">Видео</button>
+          <button type="button" class="result-tab" data-tab="notes" role="tab">Конспект</button>
+          <button type="button" class="result-tab" data-tab="mindmap" role="tab">Mind Map</button>
+          <button type="button" class="result-tab" data-tab="quiz" role="tab">Тест</button>
+        </div>
       </div>
 
       <!-- ВКЛАДКА 1: ЧИСТЫЙ БЕЗРАМОЧНЫЙ ВИДЕОПЛЕЕР (без верхней шапки над видео!) -->
       <div class="result-panel active" id="tab-animation">
         <div class="player-stage-full">
           <div class="player-column">
+            <div class="player-fs-overlay-bar no-print" id="playerFsOverlayBar">
+              <button type="button" class="btn-fs-overlay btn-fs-rotate" id="btnRotateFullscreen" title="Повернуть видео на 90°" aria-label="Повернуть видео на 90°">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
+                <span>90°</span>
+              </button>
+              <button type="button" class="btn-fs-overlay btn-fs-exit" id="btnExitFullscreen" title="Выйти из полноэкранного режима (Esc)" aria-label="Выйти из полноэкранного режима">✕</button>
+            </div>
             <div class="player-stage">
               <div class="canvas-wrapper" id="canvasWrapper" title="Клик — запуск или пауза (Пробел) · Двойной клик — на весь экран">
                 <canvas id="animationCanvas" width="1280" height="720" aria-label="Наглядный 2D-видеоурок"></canvas>
@@ -386,7 +395,8 @@
                 </div>
               </div>
               <button type="button" class="btn-player-icon" id="btnFullscreen" title="На весь экран (F)" aria-label="На весь экран">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                <svg id="fsEnterSvg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                <svg id="fsExitSvg" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
               </button>
             </div>
           </div>
@@ -399,11 +409,12 @@
           <div class="view-mode-switch">
             <button type="button" class="btn-mode btn-notes-mode active" data-notes-mode="ready">Конспект</button>
             <button type="button" class="btn-mode btn-notes-mode" data-notes-mode="original">Оригинал</button>
+            <button type="button" class="btn-mode btn-notes-mode btn-notes-mobile-only" data-notes-mode="cards">Карточки</button>
           </div>
           <span class="notes-meta-hint" id="notesMetaHint"></span>
         </div>
 
-        <div class="notes-grid">
+        <div class="notes-grid" id="notesGrid">
           <div class="notes-content" id="notesContent"></div>
           <aside class="glossary-sidebar">
             <div class="glossary-sidebar-header">
@@ -419,9 +430,21 @@
         </div>
       </div>
 
-      <!-- ВКЛАДКА 3: MIND MAP В 1 ОКНО (парящие HUD-пилюли внутри холста, 0px прокрутки!) -->
+      <!-- ВКЛАДКА 3: MIND MAP В 1 ОКНО (парящие HUD-пилюли на ПК; на мобильном <=680px [ Дерево | Схема ]!) -->
       <div class="result-panel" id="tab-mindmap">
-        <div class="mindmap-stage-full" id="mindmapStageFull">
+        <div class="mm-mobile-toolbar no-print" id="mmMobileToolbar">
+          <div class="view-mode-switch mm-mobile-switch" id="mmMobileModeSwitch" role="tablist" aria-label="Режим Mind Map">
+            <button type="button" class="btn-mode btn-mm-mode active" data-mm-mode="tree" role="tab" aria-selected="true">Дерево</button>
+            <button type="button" class="btn-mode btn-mm-mode" data-mm-mode="map" role="tab" aria-selected="false">Схема</button>
+          </div>
+          <div class="mm-mobile-export-btns">
+            <button type="button" class="btn-outline-sm" id="btnDownloadSvgMob">SVG</button>
+            <button type="button" class="btn-primary-pill btn-sm-pill" id="btnDownloadPngMob">PNG</button>
+          </div>
+        </div>
+
+        <div class="mindmap-stage-full" id="mindmapStageFull" data-mm-mobile-mode="tree">
+          <div class="mindmap-tree-container" id="mindmapTreeContainer" aria-label="Интерактивное дерево Mind Map"></div>
           <div class="mindmap-svg-container" id="mindmapContainer"></div>
 
           <div class="mm-hud mm-hud-hint no-print">Перетаскивайте · Колесо — зум · Клик — детали</div>
@@ -434,10 +457,10 @@
 
           <div class="mm-hud mm-hud-zoom no-print" role="group" aria-label="Масштаб схемы">
             <button type="button" class="mm-hud-icon" id="btnZoomOut" aria-label="Уменьшить">−</button>
-            <button type="button" class="mm-hud-pct mono-num" id="btnZoomReset" title="Сбросить масштаб 100%">100%</button>
+            <button type="button" class="mm-hud-pct mono-num" id="btnZoomReset" title="Масштаб 1:1 (100%)">100%</button>
             <button type="button" class="mm-hud-icon" id="btnZoomIn" aria-label="Увеличить">+</button>
             <span class="mm-hud-sep" aria-hidden="true"></span>
-            <button type="button" class="mm-hud-btn" id="btnZoomFit" title="Поместить по центру">Fit</button>
+            <button type="button" class="mm-hud-btn" id="btnZoomFit" title="Вместить всю схему">Fit</button>
           </div>
 
           <div class="mindmap-floating-card hidden" id="mindmapFloatingCard" role="dialog" aria-label="Подробности узла">
@@ -731,10 +754,10 @@
     </div>
   </div>
 
-  <script src="js/presets.js?v=5.1"></script>
-  <script src="js/prop-library.js?v=5.1"></script>
-  <script src="js/scene-compiler.js?v=5.1"></script>
-  <script src="js/motion-engine.js?v=5.1"></script>
-  <script src="js/app.js?v=5.1"></script>
+  <script src="js/presets.js?v=5.2"></script>
+  <script src="js/prop-library.js?v=5.2"></script>
+  <script src="js/scene-compiler.js?v=5.2"></script>
+  <script src="js/motion-engine.js?v=5.2"></script>
+  <script src="js/app.js?v=5.2"></script>
 </body>
 </html>

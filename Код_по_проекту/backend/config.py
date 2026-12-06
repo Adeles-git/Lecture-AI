@@ -109,8 +109,12 @@ GEMINI_TTS_FALLBACK_MODELS = [
 ]
 GEMINI_TTS_VOICE = os.environ.get("GEMINI_TTS_VOICE", "Aoede").strip() or "Aoede"
 # Free Tier Gemini TTS has ~3 RPM / 10 RPD and aborts mid-batch on 5+ scene lectures.
-# Keep unified Edge Neural as fast 100%-consistent default; set ENABLE_GEMINI_TTS=1 on Paid Tier.
+# Keep unified Edge Neural / Azure Speech as fast 100%-consistent default; set ENABLE_GEMINI_TTS=1 on Paid Tier.
 ENABLE_GEMINI_TTS = os.environ.get("ENABLE_GEMINI_TTS", "0").strip().lower() in ("1", "true", "yes")
+
+# Official Microsoft Azure AI Speech Neural TTS (Free F0: 500,000 chars/mo forever, 99.9% SLA, SSML)
+AZURE_SPEECH_KEY = os.environ.get("AZURE_SPEECH_KEY", "").strip()
+AZURE_SPEECH_REGION = os.environ.get("AZURE_SPEECH_REGION", "westeurope").strip() or "westeurope"
 
 # Google OAuth 2.0
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()

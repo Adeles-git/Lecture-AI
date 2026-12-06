@@ -244,6 +244,31 @@ def sanitize_scene_graph(raw_sg, max_beat=4):
         out["left"] = _clean_side(raw_sg.get("left"), "До подхода", "warning_alert", "risk", 0)
         out["right"] = _clean_side(raw_sg.get("right"), "Новый подход", "shield_lock", "good", 1)
 
+    elif eng == "token_pipeline":
+        toks = out.get("tokens") or []
+        min_tok = min((int(t.get("beat", 0)) for t in toks if isinstance(t, dict)), default=0)
+        for c in (out.get("outputCells") or []):
+            if isinstance(c, dict):
+                c["beat"] = min(max_beat, max(int(c.get("beat", min_tok)), min_tok))
+    elif eng == "attention_arcs":
+        item_beats = {it["id"]: int(it.get("beat", 0)) for it in (out.get("items") or []) if isinstance(it, dict)}
+        for lk in (out.get("links") or []):
+            if isinstance(lk, dict):
+                fb = item_beats.get(lk.get("from"), 0)
+                tb = item_beats.get(lk.get("to"), 0)
+                lk["beat"] = min(max_beat, max(int(lk.get("beat", 0)), fb, tb))
+    elif eng == "concept_constellation":
+        node_beats = {nd["id"]: int(nd.get("beat", 0)) for nd in (out.get("nodes") or []) if isinstance(nd, dict)}
+        for lk in (out.get("links") or []):
+            if isinstance(lk, dict):
+                fb = node_beats.get(lk.get("from"), 0)
+                tb = node_beats.get(lk.get("to"), 0)
+                lk["beat"] = min(max_beat, max(int(lk.get("beat", 0)), fb, tb))
+    elif eng == "wave_dynamics":
+        s0_b = int((out.get("series") or [{}])[0].get("beat", 0))
+        for mk in (out.get("markers") or []):
+            if isinstance(mk, dict):
+                mk["beat"] = min(max_beat, max(int(mk.get("beat", 0)), s0_b))
     elif eng == "flow_blueprint":
         nodes = []
         node_ids = set()
@@ -512,6 +537,31 @@ def _normalize_scene_graph_beats(out, max_beat=4):
             out["left"]["beat"] = 0
         if isinstance(out.get("right"), dict) and int(out["right"].get("beat", 1)) > 1:
             out["right"]["beat"] = 1
+    elif eng == "token_pipeline":
+        toks = out.get("tokens") or []
+        min_tok = min((int(t.get("beat", 0)) for t in toks if isinstance(t, dict)), default=0)
+        for c in (out.get("outputCells") or []):
+            if isinstance(c, dict):
+                c["beat"] = min(max_beat, max(int(c.get("beat", min_tok)), min_tok))
+    elif eng == "attention_arcs":
+        item_beats = {it["id"]: int(it.get("beat", 0)) for it in (out.get("items") or []) if isinstance(it, dict)}
+        for lk in (out.get("links") or []):
+            if isinstance(lk, dict):
+                fb = item_beats.get(lk.get("from"), 0)
+                tb = item_beats.get(lk.get("to"), 0)
+                lk["beat"] = min(max_beat, max(int(lk.get("beat", 0)), fb, tb))
+    elif eng == "concept_constellation":
+        node_beats = {nd["id"]: int(nd.get("beat", 0)) for nd in (out.get("nodes") or []) if isinstance(nd, dict)}
+        for lk in (out.get("links") or []):
+            if isinstance(lk, dict):
+                fb = node_beats.get(lk.get("from"), 0)
+                tb = node_beats.get(lk.get("to"), 0)
+                lk["beat"] = min(max_beat, max(int(lk.get("beat", 0)), fb, tb))
+    elif eng == "wave_dynamics":
+        s0_b = int((out.get("series") or [{}])[0].get("beat", 0))
+        for mk in (out.get("markers") or []):
+            if isinstance(mk, dict):
+                mk["beat"] = min(max_beat, max(int(mk.get("beat", 0)), s0_b))
     elif eng == "flow_blueprint":
         node_beats = {nd["id"]: int(nd.get("beat", 0)) for nd in (out.get("nodes") or []) if isinstance(nd, dict)}
         for ed in (out.get("edges") or []):
@@ -1265,13 +1315,9 @@ def _normalize_package(course_title_hint, output_lang, kg, notes_mm, video_out, 
                 tpl = template_cycle[s_idx % len(template_cycle)]
 
         beats = _split_dhh_beats(sc.get("beats"), sc.get("narration"), max_beats=5)
-        raw_nar = str(sc.get("narration") or "").strip()
         joined_beats = " ".join(beats).strip()
-        # Keep narration tightly aligned to DHH beats so TTS never drifts or runs over-long on uploaded files
-        if not raw_nar or (joined_beats and len(raw_nar) > len(joined_beats) + 85):
-            narration = joined_beats
-        else:
-            narration = raw_nar
+        # Keep spoken narration strictly 1:1 with visible DHH beats so subtitles & voice NEVER drift!
+        narration = joined_beats or str(sc.get("narration") or "").strip()
 
         # Normalize per-beat highlightKeywords (synchronized caption <-> visual anchor for DHH learners)
         raw_kws = sc.get("highlightKeywords") if isinstance(sc.get("highlightKeywords"), list) else []
