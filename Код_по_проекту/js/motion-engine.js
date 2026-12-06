@@ -27,7 +27,9 @@ window.LectureMotionEngine = class LectureMotionEngine {
     // Preloaded WebAudio state + race-free play token
     this.audioCtx = null;
     this.ttsEnabled = true;
+    this.outputLang = "ru";
     this.activeSource = null;
+    this._speechUtterance = null;
     this.lastSpokenSceneIdx = -1;
     this._playToken = 0;
     this._mountedSvgSceneIdx = -1;
@@ -43,6 +45,7 @@ window.LectureMotionEngine = class LectureMotionEngine {
     this.onTimeUpdate = null;
     this.onPlayStateChange = null;
     this.onActiveCaptionChange = null;
+    this.onMissingSceneAudio = null;
   }
 
   // ---- Easing & Math Primitives ----
@@ -181,11 +184,25 @@ window.LectureMotionEngine = class LectureMotionEngine {
     if (!ctx || !sc || !arrayBuffer) return false;
     try {
       const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+      const prevInfo = this.getSceneAtTime(this.currentTime);
       sc.audioBuffer = decoded;
       sc.audioProvider = meta.provider || "edge_neural";
       sc.beatTimings = Array.isArray(meta.beats) && meta.beats.length ? meta.beats : null;
       sc.durationSec = Math.max(4.5, +(decoded.duration + 0.75).toFixed(2));
       this.recalcTotalDuration();
+      // Preserve current scene & local offset so background audio loading never jumps the playhead
+      if (this.scenes[prevInfo.index]) {
+        const curSc = this.scenes[prevInfo.index];
+        this.currentTime = Math.min(
+          this.totalDuration,
+          (curSc.startSec || 0) + Math.min(prevInfo.localTime, Math.max(0, curSc.durationSec - 0.05))
+        );
+      }
+      // If this exact scene is playing right now without studio audio, seamlessly switch to real audio!
+      if (this.isPlaying && this.ttsEnabled && prevInfo.index === sceneIdx && !this.activeSource) {
+        const curInfo = this.getSceneAtTime(this.currentTime);
+        this.playSceneAudio(sceneIdx, curInfo.localTime);
+      }
       this.renderFrame(this.currentTime);
       return true;
     } catch (err) {
@@ -240,13 +257,47 @@ window.LectureMotionEngine = class LectureMotionEngine {
       } catch (_) {}
       this.activeSource = null;
     }
+    if (this._speechUtterance || (typeof window !== "undefined" && window.speechSynthesis?.speaking)) {
+      try { window.speechSynthesis?.cancel(); } catch (_) {}
+      this._speechUtterance = null;
+    }
+  }
+
+  _speakBrowserFallback(sceneIdx, offsetSec = 0) {
+    if (typeof window === "undefined" || !window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") return;
+    const sc = this.scenes[sceneIdx];
+    if (!sc) return;
+    const beats = Array.isArray(sc.beats) && sc.beats.length ? sc.beats : [sc.narration || sc.title || ""];
+    const ratio = sc.durationSec > 0 ? LectureMotionEngine.clamp(offsetSec / sc.durationSec, 0, 0.99) : 0;
+    const startBeat = Math.min(beats.length - 1, Math.floor(ratio * beats.length));
+    const speakText = beats.slice(startBeat).join(" ").trim();
+    if (!speakText) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utt = new SpeechSynthesisUtterance(speakText);
+      const langCode = this.outputLang === "kk" ? "kk-KZ" : (this.outputLang === "en" ? "en-US" : "ru-RU");
+      utt.lang = langCode;
+      utt.rate = LectureMotionEngine.clamp(this.playbackSpeed * 0.96, 0.65, 1.8);
+      const voices = window.speechSynthesis.getVoices ? window.speechSynthesis.getVoices() : [];
+      const prefix = langCode.slice(0, 2).toLowerCase();
+      const match = voices.find((v) => (v.lang || "").toLowerCase().startsWith(prefix));
+      if (match) utt.voice = match;
+      this._speechUtterance = utt;
+      window.speechSynthesis.speak(utt);
+    } catch (_) {}
   }
 
   playSceneAudio(sceneIdx, offsetSec = 0) {
     this.stopActiveAudio();
+    this.lastSpokenSceneIdx = sceneIdx;
     if (!this.ttsEnabled || !this.isPlaying) return;
     const sc = this.scenes[sceneIdx];
-    if (!sc || !sc.audioBuffer) return;
+    if (!sc) return;
+    if (!sc.audioBuffer) {
+      if (this.onMissingSceneAudio) this.onMissingSceneAudio(sceneIdx);
+      this._speakBrowserFallback(sceneIdx, offsetSec);
+      return;
+    }
     const ctx = this.ensureAudioContext();
     if (!ctx) return;
     const safeOffset = Math.max(0, offsetSec - 0.12);
@@ -258,7 +309,6 @@ window.LectureMotionEngine = class LectureMotionEngine {
     src.connect(ctx.destination);
     src.start(0, safeOffset);
     this.activeSource = src;
-    this.lastSpokenSceneIdx = sceneIdx;
   }
 
   play() {
@@ -831,21 +881,21 @@ window.LectureMotionEngine = class LectureMotionEngine {
     const info = this.getSceneAtTime(t);
     const sc = info.scene;
 
-    // 1. Warm Daylight Paper Backdrop + Soft Ambient Studio Washes
-    const bgGrad = ctx.createLinearGradient(0, 0, W, H);
+    // 1. Cool Pearl Vertical Backdrop (bit-for-bit seamless match with .player-stage on wide shells!)
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
     bgGrad.addColorStop(0, pal.bgTop);
     bgGrad.addColorStop(1, pal.bgBot);
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, W, H);
 
-    // Subtle complementary editorial studio glow (Blush top-right + Mint bottom-left)
-    const gA = ctx.createRadialGradient(W * 0.84, H * 0.16, 20, W * 0.84, H * 0.16, W * 0.45);
+    // Subtle complementary editorial studio glow (kept safely inside W so zero vertical edge seam!)
+    const gA = ctx.createRadialGradient(W * 0.76, H * 0.18, 16, W * 0.76, H * 0.18, W * 0.30);
     gA.addColorStop(0, pal.glowA);
     gA.addColorStop(1, "rgba(0,0,0,0)");
     ctx.fillStyle = gA;
     ctx.fillRect(0, 0, W, H);
 
-    const gB = ctx.createRadialGradient(W * 0.15, H * 0.72, 20, W * 0.15, H * 0.72, W * 0.42);
+    const gB = ctx.createRadialGradient(W * 0.24, H * 0.68, 16, W * 0.24, H * 0.68, W * 0.28);
     gB.addColorStop(0, pal.glowB);
     gB.addColorStop(1, "rgba(0,0,0,0)");
     ctx.fillStyle = gB;
@@ -864,19 +914,27 @@ window.LectureMotionEngine = class LectureMotionEngine {
     const p = info.progress;
     const beat = this._getActiveBeat(sc, info.localTime);
     const isLastScene = info.index === this.scenes.length - 1;
-    const fadeIn = LectureMotionEngine.easeOutCubic(info.localTime / 0.38);
-    const fadeOut = isLastScene ? 1 : LectureMotionEngine.clamp((sc.durationSec - info.localTime) / 0.3, 0, 1);
+    const isPoster = !this.isPlaying && info.localTime < 0.06;
+    const fadeIn = isPoster ? 1 : (0.22 + 0.78 * LectureMotionEngine.easeOutCubic(info.localTime / 0.34));
+    const fadeOut = isLastScene ? 1 : LectureMotionEngine.clamp((sc.durationSec - info.localTime) / 0.28, 0, 1);
     const sceneAlpha = Math.min(fadeIn, fadeOut);
 
-    // 2. Top Structural Bar (Zone 1: y 0..56 — Kurzgesagt-inspired calm navigation)
+    // 2. Top Structural Bar (Zone 1: inset rounded hairline so wide cinema shell has zero mid-edge cut!)
     ctx.save();
-    ctx.fillStyle = pal.isDark ? "rgba(255,255,255,0.1)" : "rgba(28,25,23,0.08)";
-    ctx.fillRect(0, 0, W, 4);
-    const progGrad = ctx.createLinearGradient(0, 0, W, 0);
-    progGrad.addColorStop(0, pal.burgundy);
-    progGrad.addColorStop(1, pal.teal);
-    ctx.fillStyle = progGrad;
-    ctx.fillRect(0, 0, W * LectureMotionEngine.clamp(t / Math.max(0.1, this.totalDuration)), 4);
+    const barX = 48;
+    const barW = W - 96;
+    this._roundRect(ctx, barX, 7, barW, 3.5, 2);
+    ctx.fillStyle = pal.isDark ? "rgba(255,255,255,0.12)" : "rgba(15,35,75,0.08)";
+    ctx.fill();
+    const progW = barW * LectureMotionEngine.clamp(t / Math.max(0.1, this.totalDuration));
+    if (progW > 2) {
+      const progGrad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+      progGrad.addColorStop(0, pal.burgundy);
+      progGrad.addColorStop(1, pal.teal);
+      this._roundRect(ctx, barX, 7, progW, 3.5, 2);
+      ctx.fillStyle = progGrad;
+      ctx.fill();
+    }
 
     // Left chapter kicker pill
     const kicker = String(sc.kicker || "ТЕМА").toUpperCase().slice(0, 26);
@@ -938,6 +996,8 @@ window.LectureMotionEngine = class LectureMotionEngine {
           t,
           localTime: info.localTime,
           progress: p,
+          isPoster,
+          isPlaying: this.isPlaying,
           highContrast: this.highContrast,
           reduced: this.reducedMotion,
         });

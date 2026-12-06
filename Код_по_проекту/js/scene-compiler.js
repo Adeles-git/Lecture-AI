@@ -132,10 +132,69 @@
   // Computes exact reveal progress (0..1) for an element tagged with `itemBeat`
   function getBeatReveal(state, itemBeat, durationSec = 0.65) {
     const b = Number(itemBeat || 0);
+    if (state.isPoster && b === 0) return 1;
     if (state.activeBeat < b) return 0;
     if (state.activeBeat > b) return 1;
-    // Exactly on itemBeat: animate smoothly from beatStart!
-    return clamp(state.beatElapsed / Math.max(0.18, durationSec));
+    // On Beat 0, use max(beatElapsed, localTime) so animation starts immediately even during MP3 leading silence!
+    const effElapsed = b === 0 ? Math.max(state.beatElapsed || 0, state.localTime || 0) : (state.beatElapsed || 0);
+    return clamp(effElapsed / Math.max(0.18, durationSec));
+  }
+
+  // Defensive client-side beat normalization so even previously cached DB scenes never start blank at 00:00!
+  function _ensureNormalizedBeats(sg) {
+    if (!sg || sg._beatsNormV51) return sg;
+    sg._beatsNormV51 = true;
+    const eng = sg.engine;
+    const primaries =
+      eng === "token_pipeline" ? (sg.tokens || []) :
+      eng === "attention_arcs" ? (sg.items || []) :
+      eng === "world_duel" ? [sg.left, sg.right].filter(Boolean) :
+      (eng === "flow_blueprint" || eng === "concept_constellation") ? (sg.nodes || []) :
+      eng === "cutaway_inspector" ? (sg.layers || []) :
+      eng === "probability_race" ? (sg.bars || []) :
+      eng === "wave_dynamics" ? (sg.series || []) :
+      eng === "scale_fulcrum" ? [...(sg.leftWeights || []), ...(sg.rightWeights || [])] :
+      eng === "hero_dissection" ? (sg.callouts || []) : [];
+
+    if (primaries.length) {
+      const minB = Math.min(...primaries.map((x) => Number(x?.beat ?? 0)));
+      const shouldShift = eng === "token_pipeline" ? minB >= 2 : minB > 0;
+      if (shouldShift) {
+        const shift = eng === "token_pipeline" ? minB - 1 : minB;
+        const allItems = [
+          ...primaries,
+          ...(sg.outputCells || []),
+          ...(sg.links || []),
+          ...(sg.edges || []),
+          ...(sg.markers || []),
+          ...(sg.takeaway ? [sg.takeaway] : []),
+        ];
+        allItems.forEach((it) => {
+          if (it && typeof it.beat === "number") it.beat = Math.max(0, it.beat - shift);
+        });
+      }
+    }
+    if (eng === "probability_race" && Array.isArray(sg.bars) && sg.bars.length) {
+      sg.bars[0].beat = 0;
+      if (sg.bars.length >= 3 && Number(sg.bars[1].beat ?? 1) > 1) sg.bars[1].beat = 0;
+    } else if (eng === "world_duel") {
+      if (sg.left) sg.left.beat = 0;
+      if (sg.right && Number(sg.right.beat ?? 1) > 1) sg.right.beat = 1;
+    } else if (eng === "flow_blueprint" && Array.isArray(sg.nodes) && Array.isArray(sg.edges)) {
+      const nb = {};
+      sg.nodes.forEach((n) => { nb[n.id] = Number(n.beat ?? 0); });
+      sg.edges.forEach((e) => {
+        const minEd = Math.max(nb[e.from] ?? 0, nb[e.to] ?? 0);
+        if (Number(e.beat ?? 0) < minEd) e.beat = minEd;
+      });
+    } else if (eng === "hero_dissection" && Array.isArray(sg.callouts) && sg.callouts.length) {
+      const lCnt = sg.callouts.filter((c) => c.side === "left").length;
+      if (lCnt > 2 || sg.callouts.length - lCnt > 2) {
+        sg.callouts.forEach((c, idx) => { c.side = idx % 2 === 0 ? "left" : "right"; });
+      }
+      sg.callouts[0].beat = 0;
+    }
+    return sg;
   }
 
   function isBeatActive(state, itemBeat) {
@@ -479,9 +538,13 @@
       const ch = 44;
       const cStart = outX + (outW - (cells.length * cw + (cells.length - 1) * cg)) / 2;
       cells.forEach((c, ci) => {
+        const cRev = getBeatReveal(state, c.beat ?? cells[0]?.beat ?? 2, 0.52);
+        if (cRev <= 0.01) return;
         const cx = cStart + ci * (cw + cg);
         const cy = botY + 36;
         const rs = roleStyle(pal, c.role);
+        ctx.save();
+        ctx.globalAlpha *= easeOutCubic(cRev);
         ctx.fillStyle = rs.soft;
         ctx.strokeStyle = rs.main;
         ctx.lineWidth = 1.5;
@@ -493,6 +556,7 @@
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(c.label, cx + cw / 2, cy + ch / 2 + 1, cw - 12);
+        ctx.restore();
       });
       ctx.restore();
     }
@@ -690,27 +754,31 @@
     const originX = STAGE.x + (STAGE.w - gridW) / 2;
     const originY = areaY + (areaH - gridH) / 2;
 
-    // Optional shaded semantic zones behind columns
+    // Optional shaded semantic zones behind columns (reveal smoothly with their first node!)
     (sg.zones || []).forEach((z) => {
       const c0 = clamp(z.cols[0], 0, maxCol);
       const c1 = clamp(z.cols[1], c0, maxCol);
+      const zoneNodes = nodes.filter((n) => (n.col || 0) >= c0 && (n.col || 0) <= c1);
+      const zoneBeat = zoneNodes.length ? Math.min(...zoneNodes.map((n) => Number(n.beat ?? 0))) : 0;
+      const zRev = getBeatReveal(state, zoneBeat, 0.55);
+      if (zRev <= 0.01) return;
       const zx = originX + c0 * (nodeW + colGap) - 16;
       const zw = (c1 - c0 + 1) * nodeW + (c1 - c0) * colGap + 32;
       const zy = originY - 34;
       const zh = gridH + 50;
       const rs = roleStyle(pal, z.role);
       ctx.save();
+      ctx.globalAlpha = easeOutCubic(zRev) * (pal.hc ? 0.35 : 0.65);
       ctx.fillStyle = rs.soft;
-      ctx.globalAlpha = pal.hc ? 0.35 : 0.65;
       rr(ctx, zx, zy, zw, zh, 22);
       ctx.fill();
-      ctx.globalAlpha = 0.6;
+      ctx.globalAlpha = easeOutCubic(zRev) * 0.6;
       ctx.strokeStyle = rs.main;
       ctx.setLineDash([6, 5]);
       ctx.lineWidth = 1.6;
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.globalAlpha = 1;
+      ctx.globalAlpha = easeOutCubic(zRev);
       ctx.font = "700 12px 'JetBrains Mono', monospace";
       ctx.fillStyle = rs.main;
       ctx.textAlign = "left";
@@ -1208,8 +1276,10 @@
     const baseY = 468;
     const pivotY = 338;
     const beamHalf = 340;
+    const rev0 = getBeatReveal(state, 0, 0.85);
     const rev1 = getBeatReveal(state, 1, 0.9);
-    const tiltRad = (Number(sg.tilt) || 0.3) * 0.14 * easeOutCubic(rev1) + (state.reduced ? 0 : Math.sin(state.t * 1.8) * 0.012);
+    const tiltFactor = Math.max(easeOutCubic(rev0) * 0.38, easeOutCubic(rev1));
+    const tiltRad = (Number(sg.tilt) || 0.3) * 0.14 * tiltFactor + (state.reduced ? 0 : Math.sin(state.t * 1.8) * 0.012);
 
     // Fulcrum pedestal
     ctx.save();
@@ -1373,7 +1443,7 @@
   // MASTER DISPATCHER
   // =========================================================================
   function renderSceneGraph(ctx, scene, state) {
-    const sg = scene?.sceneGraph;
+    const sg = _ensureNormalizedBeats(scene?.sceneGraph);
     if (!sg || !sg.engine) return false;
     const pal = getPalette(Boolean(state.highContrast));
 

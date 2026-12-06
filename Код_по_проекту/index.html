@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/styles.css" />
+  <link rel="stylesheet" href="css/styles.css?v=5.1" />
 </head>
 <body>
   <!-- ПАРЯЩАЯ СТЕКЛЯННАЯ ШАПКА (56px · Cal.com × Linear × Cursor) -->
@@ -313,19 +313,21 @@
       <div class="result-panel active" id="tab-animation">
         <div class="player-stage-full">
           <div class="player-column">
-            <div class="canvas-wrapper" id="canvasWrapper" title="Клик — запуск или пауза (Пробел) · Двойной клик — на весь экран">
-              <canvas id="animationCanvas" width="1280" height="720" aria-label="Наглядный 2D-видеоурок"></canvas>
-              <!-- Живой векторный слой от ИИ-скила 05_svg_animator.md (viewBox 1280x528, y=56..584) -->
-              <div id="svgStageLayer" class="svg-stage-layer hidden" aria-hidden="true"></div>
+            <div class="player-stage">
+              <div class="canvas-wrapper" id="canvasWrapper" title="Клик — запуск или пауза (Пробел) · Двойной клик — на весь экран">
+                <canvas id="animationCanvas" width="1280" height="720" aria-label="Наглядный 2D-видеоурок"></canvas>
+                <!-- Живой векторный слой от ИИ-скила 05_svg_animator.md (viewBox 1280x528, y=56..584) -->
+                <div id="svgStageLayer" class="svg-stage-layer hidden" aria-hidden="true"></div>
 
-              <div class="stage-big-play" id="stageBigPlayBtn" aria-hidden="true">
-                <span class="stage-big-play-circle">
-                  <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4"/></svg>
-                </span>
-              </div>
-              <div class="recording-indicator hidden" id="recordingIndicator">
-                <span>Запись видео... <strong id="recordingProgressText">0%</strong></span>
-                <button type="button" class="btn-cancel-rec" id="btnCancelVideoExport" title="Отменить">✕</button>
+                <div class="stage-big-play" id="stageBigPlayBtn" aria-hidden="true">
+                  <span class="stage-big-play-circle">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4"/></svg>
+                  </span>
+                </div>
+                <div class="recording-indicator hidden" id="recordingIndicator">
+                  <span>Запись видео... <strong id="recordingProgressText">0%</strong></span>
+                  <button type="button" class="btn-cancel-rec" id="btnCancelVideoExport" title="Отменить">✕</button>
+                </div>
               </div>
             </div>
 
@@ -369,12 +371,20 @@
               <!-- Быстрый цикл A/A+/A++ на мобильном (<680px) -->
               <button type="button" class="btn-player-icon btn-mobile-text-cycle" id="btnMobileTextCycle" title="Размер текста и субтитров" aria-label="Размер субтитров">A+</button>
 
-              <select id="playbackSpeedSelect" class="speed-select" aria-label="Скорость воспроизведения">
-                <option value="0.75">0.75×</option>
-                <option value="1" selected>1.0×</option>
-                <option value="1.25">1.25×</option>
-                <option value="1.5">1.5×</option>
-              </select>
+              <div class="speed-menu-wrap" id="speedMenuWrap">
+                <button type="button" id="btnSpeedToggle" class="btn-speed-pill" title="Скорость воспроизведения" aria-label="Скорость воспроизведения" aria-haspopup="listbox" aria-expanded="false">
+                  <span id="speedPillLabel" class="mono-num">1.0×</span>
+                  <svg class="speed-pill-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9"/>
+                  </svg>
+                </button>
+                <div class="speed-dropdown dropdown-menu hidden" id="speedDropdown" role="listbox" aria-label="Выбор скорости">
+                  <button type="button" class="speed-opt" data-speed="0.75" role="option">0.75×</button>
+                  <button type="button" class="speed-opt active" data-speed="1" role="option" aria-selected="true">1.0×</button>
+                  <button type="button" class="speed-opt" data-speed="1.25" role="option">1.25×</button>
+                  <button type="button" class="speed-opt" data-speed="1.5" role="option">1.5×</button>
+                </div>
+              </div>
               <button type="button" class="btn-player-icon" id="btnFullscreen" title="На весь экран (F)" aria-label="На весь экран">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
               </button>
@@ -437,37 +447,39 @@
         </div>
       </div>
 
-      <!-- ВКЛАДКА 4: ТЕСТ (3-зонная 1-экранная карточка: По одному + Весь список, 0px внешнего скролла!) -->
+      <!-- ВКЛАДКА 4: ТЕСТ (3-зонная 1-экранная фокус-карточка: по одному вопросу, стрелки, новые вопросы, 0px внешнего скролла!) -->
       <div class="result-panel" id="tab-quiz">
         <div class="quiz-shell">
           <div class="quiz-pinned-header no-print">
             <div class="quiz-nav-pills" id="quizNavPills" role="navigation" aria-label="Навигация по вопросам"></div>
             <div class="quiz-header-right">
-              <div class="quiz-mode-switch" role="group" aria-label="Режим отображения теста">
-                <button type="button" class="btn-quiz-mode active" data-quiz-mode="focus">По одному</button>
-                <button type="button" class="btn-quiz-mode" data-quiz-mode="list">Весь список</button>
-              </div>
+              <button type="button" class="btn-quiz-regen" id="btnRegenerateQuiz" title="Составить свежий набор вопросов по этой лекции (бесплатно)">
+                <svg class="quiz-regen-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+                </svg>
+                <span class="quiz-regen-label">Новые вопросы</span>
+              </button>
               <div class="quiz-score-box mono-num" id="quizScoreBox">0 / 0</div>
             </div>
             <div class="quiz-progress-hairline" id="quizProgressLine" style="width: 0%"></div>
           </div>
 
-          <div class="quiz-body-pane" id="quizBodyPane" data-quiz-mode="focus">
+          <div class="quiz-body-pane" id="quizBodyPane">
             <div class="quiz-focus-wrap" id="quizFocusWrap"></div>
-            <div class="quiz-list hidden" id="quizList"></div>
             <div class="quiz-result-inline hidden" id="quizResultInline" aria-live="polite">
               <div class="quiz-result-top">
                 <div>
                   <span class="step-badge">РЕЗУЛЬТАТ ТЕСТА</span>
                   <h3 id="quizInlineTitle">Результат: 0 из 0</h3>
-                  <p id="quizInlineSub">Все пояснения открыты прямо в карточках вопросов.</p>
+                  <p id="quizInlineSub">Нажмите «Открыть весь разбор», чтобы пройтись по каждому вопросу и объяснениям.</p>
                 </div>
                 <div class="quiz-result-pct mono-num" id="quizInlinePct">0%</div>
               </div>
               <div class="quiz-result-bar-track"><div class="quiz-result-bar-fill" id="quizInlineBar"></div></div>
               <div class="quiz-result-actions no-print">
                 <button type="button" class="btn-outline-sm hidden" id="btnQuizReviewErrors">Повторить ошибки</button>
-                <button type="button" class="btn-outline-sm" id="btnQuizOpenListReview">Открыть весь разбор</button>
+                <button type="button" class="btn-outline-sm" id="btnQuizOpenReview">Открыть весь разбор</button>
+                <button type="button" class="btn-outline-sm" id="btnQuizRegenerateSummary">Новые вопросы</button>
                 <button type="button" class="btn-primary-pill btn-sm-pill" id="btnQuizRestartSummary">Пройти заново</button>
               </div>
             </div>
@@ -475,14 +487,21 @@
 
           <div class="quiz-pinned-footer no-print" id="quizPinnedFooter">
             <div class="quiz-footer-left" id="quizFooterLeft">
-              <button type="button" class="btn-outline-sm" id="btnQuizPrev">← Назад</button>
+              <div class="quiz-nav-stepper" role="group" aria-label="Переключение вопросов">
+                <button type="button" class="btn-quiz-arrow" id="btnQuizPrev" title="Предыдущий вопрос (←)" aria-label="Предыдущий вопрос">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+                </button>
+                <button type="button" class="btn-quiz-arrow" id="btnQuizNext" title="Следующий вопрос (→)" aria-label="Следующий вопрос">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+                </button>
+              </div>
               <button type="button" class="btn-ghost-pill" id="btnResetQuiz">Сбросить</button>
               <button type="button" class="btn-outline-sm hidden" id="btnQuizFilterErrors">Только ошибки</button>
             </div>
-            <span class="quiz-kbd-hint" id="quizKbdHint">Клавиши 1–4 · Enter</span>
+            <span class="quiz-kbd-hint" id="quizKbdHint">← → · 1–4</span>
             <div class="quiz-footer-right" id="quizFooterRight">
-              <button type="button" class="btn-primary-pill" id="btnQuizPrimaryAction">Проверить ответ</button>
-              <button type="button" class="btn-primary-pill hidden" id="btnCheckQuiz">Проверить ответы</button>
+              <button type="button" class="btn-primary-pill" id="btnQuizSubmit">Проверить тест</button>
+              <button type="button" class="btn-primary-pill hidden" id="btnQuizBackSummary">К итогу</button>
             </div>
           </div>
         </div>
@@ -712,10 +731,10 @@
     </div>
   </div>
 
-  <script src="js/presets.js"></script>
-  <script src="js/prop-library.js"></script>
-  <script src="js/scene-compiler.js"></script>
-  <script src="js/motion-engine.js"></script>
-  <script src="js/app.js"></script>
+  <script src="js/presets.js?v=5.1"></script>
+  <script src="js/prop-library.js?v=5.1"></script>
+  <script src="js/scene-compiler.js?v=5.1"></script>
+  <script src="js/motion-engine.js?v=5.1"></script>
+  <script src="js/app.js?v=5.1"></script>
 </body>
 </html>

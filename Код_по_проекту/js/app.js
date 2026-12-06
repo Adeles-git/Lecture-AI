@@ -39,14 +39,19 @@
     authMode: "login",
     mmZoom: 1.0,
     mmPan: { x: 0, y: 0 },
-    quizMode: "focus",
+    quizPhase: "taking",         // "taking" | "summary" | "review"
     quizIdx: 0,
     quizAnswers: {},
-    quizChecked: {},
-    quizSummaryOpen: false,
-    quizErrorsOnly: false,
+    quizLockedCorrect: {},
+    quizReviewFilter: "all",     // "all" | "errors"
+    quizRegenerating: false,
+    quizRegenSeed: 0,
+    quizSeenStems: [],
     liveRec: null,
     liveRecording: false,
+    audioSessionToken: 0,
+    audioBackfillRunning: false,
+    sceneAudioInFlight: new Set(),
   };
 
   try {
@@ -271,13 +276,21 @@
 
   function syncSoundButtonUI() {
     const enabled = Boolean(state.motionEngine?.ttsEnabled);
-    const hasAnyAudio = Boolean(state.motionEngine?.scenes?.some((sc) => sc.audioBuffer));
-    const active = enabled && hasAnyAudio;
+    const scenes = state.motionEngine?.scenes || [];
+    const loadedCnt = scenes.filter((sc) => sc.audioBuffer).length;
+    const totalCnt = scenes.length;
+    const active = enabled;
     $("soundOnSvg")?.classList.toggle("hidden", !active);
     $("soundOffSvg")?.classList.toggle("hidden", active);
     $("btnToggleTts")?.classList.toggle("is-muted", !active);
     if ($("btnToggleTtsLabel")) {
-      $("btnToggleTtsLabel").textContent = active ? "Звук" : (enabled ? "Субтитры" : "Без звука");
+      if (!active) {
+        $("btnToggleTtsLabel").textContent = "Без звука";
+      } else if (state.audioBackfillRunning && totalCnt > 0 && loadedCnt < totalCnt) {
+        $("btnToggleTtsLabel").textContent = `Звук ${loadedCnt}/${totalCnt}`;
+      } else {
+        $("btnToggleTtsLabel").textContent = "Звук";
+      }
     }
   }
 
@@ -327,6 +340,7 @@
           return;
         }
         closeDrawer();
+        data.lecture.lectureId = data.lecture.lectureId || id;
         await displayPackageWithAudio(data.lecture, true);
         showToast("Лекция открыта из истории (0 кредитов).", "success");
       });
@@ -451,58 +465,95 @@
     }
   }
 
-  async function backfillMissingSceneAudio(scenes, lang, preferredProvider) {
-    const missing = scenes
-      .map((_, idx) => idx)
-      .filter((idx) => !state.motionEngine.scenes[idx]?.audioBuffer);
-    if (!missing.length) return 0;
+  async function fetchSingleSceneTts(idx, sc, lang, providerLock, token, timeoutMs = 26000) {
+    if (!sc || token !== state.audioSessionToken) return false;
+    if (state.motionEngine?.scenes?.[idx]?.audioBuffer) return true;
+    const flightKey = `${token}:${idx}`;
+    if (state.sceneAudioInFlight.has(flightKey)) return false;
+    state.sceneAudioInFlight.add(flightKey);
+    const text = sc.narration || (sc.beats || []).join(" ");
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch("/api/tts", {
+        method: "POST",
+        credentials: "same-origin",
+        signal: ctrl.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text,
+          beats: sc.beats || [],
+          lang,
+          provider: providerLock || "edge_neural",
+        }),
+      });
+      if (!res.ok || token !== state.audioSessionToken) return false;
+      const buf = await res.arrayBuffer();
+      if (token !== state.audioSessionToken) return false;
+      const timingsObj = decodeBase64Utf8Json(res.headers.get("X-TTS-Timings"));
+      const prov = res.headers.get("X-TTS-Provider") || providerLock || "edge_neural";
+      const okLoaded = await state.motionEngine.loadSingleSceneAudio(idx, buf, {
+        provider: prov,
+        beats: Array.isArray(timingsObj?.beats) ? timingsObj.beats : null,
+      });
+      if (okLoaded && token === state.audioSessionToken) {
+        renderChapterDots();
+        syncSoundButtonUI();
+      }
+      return okLoaded;
+    } catch (err) {
+      if (err?.name !== "AbortError") console.warn("TTS single fetch failed for scene", idx, err);
+      return false;
+    } finally {
+      clearTimeout(timer);
+      state.sceneAudioInFlight.delete(flightKey);
+    }
+  }
 
-    setGenProgress(
-      88,
-      "Завершаем единую озвучку всех сцен...",
-      "Проверяем и догружаем аудио для каждой сцены, чтобы звук гарантированно шёл с 00:00.",
-      4
-    );
-
-    let recovered = 0;
-    const providerLock = preferredProvider === undefined ? "edge_neural" : preferredProvider;
-    for (const idx of missing) {
-      const sc = scenes[idx];
-      const text = sc.narration || (sc.beats || []).join(" ");
-      try {
-        const res = await fetch("/api/tts", {
-          method: "POST",
-          credentials: "same-origin",
-          signal: state.abortCtrl?.signal,
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            text,
-            beats: sc.beats || [],
-            lang,
-            provider: providerLock,
-          }),
-        });
-        if (!res.ok) continue;
-        const buf = await res.arrayBuffer();
-        const timingsObj = decodeBase64Utf8Json(res.headers.get("X-TTS-Timings"));
-        const prov = res.headers.get("X-TTS-Provider") || providerLock;
-        const okLoaded = await state.motionEngine.loadSingleSceneAudio(idx, buf, {
-          provider: prov,
-          beats: Array.isArray(timingsObj?.beats) ? timingsObj.beats : null,
-        });
-        if (okLoaded) recovered++;
-      } catch (err) {
-        if (err?.name === "AbortError") throw err;
-        console.warn("TTS single backfill failed for scene", idx, err);
+  async function runBackgroundAudioBackfill(scenes, lang, providerLock, token) {
+    if (token !== state.audioSessionToken) return;
+    const getMissing = () =>
+      scenes.map((_, idx) => idx).filter((idx) => !state.motionEngine?.scenes?.[idx]?.audioBuffer);
+    if (!getMissing().length) {
+      state.audioBackfillRunning = false;
+      syncSoundButtonUI();
+      return;
+    }
+    state.audioBackfillRunning = true;
+    syncSoundButtonUI();
+    try {
+      for (let round = 0; round < 2; round++) {
+        const missing = getMissing();
+        if (!missing.length || token !== state.audioSessionToken) break;
+        if (round > 0) {
+          await new Promise((r) => setTimeout(r, 2600));
+          if (token !== state.audioSessionToken) break;
+        }
+        for (const idx of missing) {
+          if (token !== state.audioSessionToken) break;
+          if (state.motionEngine?.scenes?.[idx]?.audioBuffer) continue;
+          await fetchSingleSceneTts(idx, scenes[idx], lang, providerLock, token, 26000);
+          if (token !== state.audioSessionToken) break;
+          await new Promise((r) => setTimeout(r, 700));
+        }
+      }
+    } finally {
+      if (token === state.audioSessionToken) {
+        state.audioBackfillRunning = false;
+        syncSoundButtonUI();
       }
     }
-    return recovered;
   }
 
   async function displayPackageWithAudio(pkg, fromHistory = false) {
     state.currentPkg = pkg;
+    const audioToken = ++state.audioSessionToken;
+    state.sceneAudioInFlight.clear();
+    state.audioBackfillRunning = false;
+
     const scenes = Array.isArray(pkg.scenes) ? pkg.scenes : [];
     const lang = pkg.outputLang || state.outputLang || "ru";
+    if (state.motionEngine) state.motionEngine.outputLang = lang;
 
     // Hydrate composer drawer inputs when opening from History so user can edit & regenerate immediately
     if (fromHistory) {
@@ -514,14 +565,18 @@
       });
     }
 
-    // Full Single-Voice TTS Batch + Client Backfill BEFORE unlocking player -> 100% sound from 00:00!
+    let lockProv = "edge_neural";
+    let needBgBackfill = false;
+
+    // Single-Voice TTS Batch + fast Scene-0 guard + non-blocking background backfill for any dropped scene!
     if (!state.deafFirstMode && scenes.length) {
       setGenProgress(
         fromHistory ? 48 : 74,
         "Озвучиваем все сцены единым голосом...",
-        "Видео откроется сразу со 100% готовым звуком с первой секунды — без смены голоса и пауз.",
+        "Синтезируем студийную озвучку и тайминги субтитров для каждой сцены.",
         4
       );
+      state.motionEngine.setScenes(scenes, pkg.courseTitle);
       try {
         const ttsPayload = scenes.map((sc) => ({
           text: sc.narration || (sc.beats || []).join(" "),
@@ -532,25 +587,24 @@
           signal: state.abortCtrl?.signal,
           body: JSON.stringify({ scenes: ttsPayload, lang }),
         });
-        state.motionEngine.setScenes(scenes, pkg.courseTitle);
         if (ok && Array.isArray(data.scenes)) {
           await state.motionEngine.loadBatchAudio(data.scenes);
           const firstProv = (data.scenes.find((s) => s && s.ok && s.provider)?.provider || "");
-          const lockProv = firstProv.startsWith("gemini") ? "" : "edge_neural";
-          await backfillMissingSceneAudio(scenes, lang, lockProv);
-          const hasAnyAudio = state.motionEngine.scenes.some((sc) => sc.audioBuffer);
-          state.motionEngine.setTtsEnabled(hasAnyAudio);
-        } else {
-          await backfillMissingSceneAudio(scenes, lang, "edge_neural");
-          const hasAnyAudio = state.motionEngine.scenes.some((sc) => sc.audioBuffer);
-          state.motionEngine.setTtsEnabled(hasAnyAudio);
+          lockProv = firstProv.startsWith("gemini") ? "" : "edge_neural";
         }
       } catch (err) {
         if (err?.name === "AbortError") throw err;
-        console.warn("TTS batch fallback:", err);
-        state.motionEngine.setScenes(scenes, pkg.courseTitle);
-        state.motionEngine.setTtsEnabled(false);
+        console.warn("TTS batch network/timeout fallback -> switching to per-scene recovery:", err);
       }
+
+      // Guarantee Scene 0 gets one quick foreground shot if batch missed it, then unlock player immediately!
+      if (!state.motionEngine.scenes[0]?.audioBuffer) {
+        setGenProgress(88, "Завершаем озвучку первой сцены...", "Остальные сцены догрузятся в фоне без задержки.", 4);
+        await fetchSingleSceneTts(0, scenes[0], lang, lockProv, audioToken, 20000);
+      }
+      const missingCount = scenes.filter((_, i) => !state.motionEngine.scenes[i]?.audioBuffer).length;
+      needBgBackfill = missingCount > 0;
+      state.motionEngine.setTtsEnabled(true);
     } else {
       state.motionEngine.setScenes(scenes, pkg.courseTitle);
       state.motionEngine.setTtsEnabled(false);
@@ -560,6 +614,12 @@
     setGenProgress(100, "Готово!", "Открываем учебный пакет...", 4);
     renderPackageUI(pkg);
     setWorkspaceStage("results");
+
+    if (needBgBackfill && !state.deafFirstMode) {
+      const readyNow = scenes.length - scenes.filter((_, i) => !state.motionEngine.scenes[i]?.audioBuffer).length;
+      showToast(`Озвучено ${readyNow} из ${scenes.length} сцен — догружаем остальные в фоне…`, "info", 3200);
+      runBackgroundAudioBackfill(scenes, lang, lockProv, audioToken);
+    }
   }
 
   // ---- Render Complete Package (Spotless Full-Canvas Header — ZERO pills or technical noise!) ----
@@ -1023,22 +1083,76 @@
     applyTransform();
   }
 
-  // ---- TAB 4: Exam Quiz v5 (3-Zone 1-Screen Shell: Brilliant Focus + NotebookLM List) ----
+  // ---- TAB 4: Exam Quiz v5.1 (1-Screen Focus-Only FSM: taking -> summary -> review + AI New Questions) ----
   const QUIZ_LETTERS = ["А", "Б", "В", "Г"];
 
-  function buildQuizCardHtml(q, qIdx, total, mode) {
+  function getQuizStats(questions) {
+    const total = questions.length;
+    let answered = 0;
+    let correct = 0;
+    let wrong = 0;
+    let skipped = 0;
+    questions.forEach((q, i) => {
+      const ans = state.quizAnswers[i];
+      if (ans === undefined) {
+        skipped++;
+      } else {
+        answered++;
+        if (ans === q.correctIndex) correct++;
+        else wrong++;
+      }
+    });
+    const issues = wrong + skipped;
+    const pct = total ? Math.round((correct / total) * 100) : 0;
+    return { total, answered, correct, wrong, skipped, issues, pct };
+  }
+
+  function getVisibleQuizIndices(questions) {
+    if (state.quizPhase === "review" && state.quizReviewFilter === "errors") {
+      const errs = [];
+      questions.forEach((q, i) => {
+        if (state.quizAnswers[i] !== q.correctIndex) errs.push(i);
+      });
+      if (errs.length) return errs;
+    }
+    return questions.map((_, i) => i);
+  }
+
+  function stepQuizIndex(delta) {
+    const questions = state.currentPkg?.quiz || [];
+    if (!questions.length || state.quizRegenerating) return;
+    const visible = getVisibleQuizIndices(questions);
+    const curPos = visible.indexOf(state.quizIdx);
+    const basePos = curPos === -1 ? 0 : curPos;
+    const nextPos = basePos + delta;
+    if (nextPos >= 0 && nextPos < visible.length) {
+      state.quizIdx = visible[nextPos];
+      syncQuizUI();
+    }
+  }
+
+  function submitFullQuiz() {
+    const questions = state.currentPkg?.quiz || [];
+    if (!questions.length || state.quizRegenerating) return;
+    state.quizPhase = "summary";
+    state.quizReviewFilter = "all";
+    syncQuizUI();
+  }
+
+  function buildQuizCardHtml(q, qIdx, total) {
     const chosenIdx = state.quizAnswers[qIdx] !== undefined ? state.quizAnswers[qIdx] : -1;
-    const isChecked = Boolean(state.quizChecked[qIdx]);
-    const isOk = isChecked && chosenIdx === q.correctIndex;
-    const isSkip = isChecked && chosenIdx === -1;
-    const cardStateCls = isChecked ? (isOk ? "is-correct" : "is-wrong") : "";
-    const hideByErrFilter = mode === "list" && state.quizErrorsOnly && isOk ? "hidden" : "";
+    const isReview = state.quizPhase === "review";
+    const isLockedOk = !isReview && Boolean(state.quizLockedCorrect[qIdx]);
+    const showGraded = isReview || isLockedOk;
+    const isOk = showGraded && chosenIdx === q.correctIndex;
+    const isSkip = showGraded && chosenIdx === -1;
+    const cardStateCls = showGraded ? (isOk ? "is-correct" : "is-wrong") : "";
 
     const optionsHtml = (q.options || [])
       .map((opt, oIdx) => {
         let cls = "";
         let tagTxt = "";
-        if (isChecked) {
+        if (showGraded) {
           if (oIdx === q.correctIndex) {
             cls = "correct";
             tagTxt = oIdx === chosenIdx ? "Ваш выбор · Верно" : "Правильный ответ";
@@ -1052,45 +1166,97 @@
           cls = "is-selected";
         }
         return `
-          <label class="quiz-option ${cls}" data-q="${qIdx}" data-o="${oIdx}">
-            <input type="radio" name="quiz_q_${mode}_${qIdx}" value="${oIdx}" ${oIdx === chosenIdx ? "checked" : ""} ${isChecked ? "disabled" : ""} />
+          <button type="button" class="quiz-option ${cls}" role="radio" aria-checked="${oIdx === chosenIdx ? "true" : "false"}" data-q="${qIdx}" data-o="${oIdx}" ${showGraded ? "disabled" : ""}>
             <span class="quiz-opt-letter">${QUIZ_LETTERS[oIdx] || oIdx + 1}</span>
             <span class="quiz-opt-main">${escapeHtml(opt)}</span>
             <span class="quiz-opt-tag">${escapeHtml(tagTxt)}</span>
-          </label>`;
+          </button>`;
       })
       .join("");
 
-    const diffLine = isChecked && !isOk
+    const diffLine = showGraded && !isOk
       ? `<div class="quiz-diff-line">${isSkip ? "Правильный ответ" : "Правильный вариант"}: ${escapeHtml(q.options?.[q.correctIndex] || "")}</div>`
       : "";
 
+    const hasSceneLink = isReview && Number.isInteger(q.linkedSceneIndex) && state.currentPkg?.scenes?.[q.linkedSceneIndex];
+    const sceneLinkHtml = hasSceneLink
+      ? `<div class="quiz-explanation-footer"><button type="button" class="btn-jump-scene" data-jump-scene="${q.linkedSceneIndex}">▶ К сцене видео ${q.linkedSceneIndex + 1}</button></div>`
+      : "";
+
     return `
-      <div class="quiz-card ${cardStateCls} ${hideByErrFilter}" data-q-idx="${qIdx}">
+      <div class="quiz-card ${cardStateCls}" data-q-idx="${qIdx}">
         <div class="quiz-q-head">
-          <div class="quiz-q-title">${qIdx + 1}${mode === "focus" ? ` / ${total}` : ""}. ${escapeHtml(q.question)}</div>
+          <div class="quiz-q-title">${qIdx + 1} / ${total}. ${escapeHtml(q.question)}</div>
           <div class="quiz-q-actions">
-            ${isChecked ? `<span class="quiz-status-pill ${isOk ? "is-correct" : isSkip ? "is-skipped" : "is-wrong"}">${isOk ? "Верно" : isSkip ? "Без ответа" : "Ошибка"}</span>` : ""}
+            ${showGraded ? `<span class="quiz-status-pill ${isOk ? "is-correct" : isSkip ? "is-skipped" : "is-wrong"}">${isOk ? "Верно" : isSkip ? "Без ответа" : "Ошибка"}</span>` : ""}
             <span class="quiz-cat-pill">${escapeHtml(q.category || "Понимание")}</span>
-            ${q.hint ? `<button type="button" class="btn-quiz-hint no-print" data-hint-q="${qIdx}">Подсказка</button>` : ""}
+            ${q.hint && !isReview ? `<button type="button" class="btn-quiz-hint no-print" data-hint-q="${qIdx}">Подсказка</button>` : ""}
           </div>
         </div>
-        ${q.hint ? `<div class="quiz-hint-box hidden no-print" id="quiz_hint_${mode}_${qIdx}">${escapeHtml(q.hint)}</div>` : ""}
-        <div class="quiz-options">${optionsHtml}</div>
-        <div class="quiz-explanation ${isChecked ? "" : "hidden"}">
+        ${q.hint && !isReview ? `<div class="quiz-hint-box hidden no-print" id="quiz_hint_${qIdx}">${escapeHtml(q.hint)}</div>` : ""}
+        <div class="quiz-options" role="radiogroup" aria-label="Варианты ответа">${optionsHtml}</div>
+        <div class="quiz-explanation ${showGraded ? "" : "hidden"}">
           ${diffLine}
           <div>${escapeHtml(q.explanation || "")}</div>
+          ${sceneLinkHtml}
         </div>
       </div>`;
   }
 
-  function renderQuiz(pkg) {
+  function renderQuiz(pkg, { keepSeen = false } = {}) {
+    state.quizPhase = "taking";
     state.quizIdx = 0;
     state.quizAnswers = {};
-    state.quizChecked = {};
-    state.quizSummaryOpen = false;
-    state.quizErrorsOnly = false;
+    state.quizLockedCorrect = {};
+    state.quizReviewFilter = "all";
+    if (!keepSeen) {
+      state.quizRegenSeed = 0;
+      state.quizSeenStems = (pkg?.quiz || []).map((q) => q.question).filter(Boolean).slice(0, 24);
+    } else {
+      const merged = [...state.quizSeenStems, ...(pkg?.quiz || []).map((q) => q.question).filter(Boolean)];
+      state.quizSeenStems = Array.from(new Set(merged)).slice(-24);
+    }
     syncQuizUI();
+  }
+
+  async function regenerateQuizQuestions() {
+    if (!state.currentPkg || state.quizRegenerating) return;
+    state.quizRegenerating = true;
+    state.quizRegenSeed = (state.quizRegenSeed || 0) + 1;
+    syncQuizUI();
+
+    const pkg = state.currentPkg;
+    const curStems = (pkg.quiz || []).map((q) => q.question).filter(Boolean);
+    const exclude = Array.from(new Set([...(state.quizSeenStems || []), ...curStems])).slice(-24);
+
+    try {
+      const { ok, status, data } = await apiJson("/api/quiz/regenerate", {
+        method: "POST",
+        body: JSON.stringify({
+          lectureId: pkg.lectureId || "",
+          excludeQuestions: exclude,
+          seed: state.quizRegenSeed,
+          courseTitle: pkg.courseTitle || "",
+          outputLang: pkg.outputLang || state.outputLang || "ru",
+          notes: pkg.notes || {},
+          glossary: pkg.glossary || [],
+          scenes: (pkg.scenes || []).map((s) => ({ id: s.id, sectionId: s.sectionId })),
+        }),
+      });
+      if (!ok || !Array.isArray(data.quiz) || !data.quiz.length) {
+        showToast(data?.error || (status === 429 ? "Слишком частые запросы. Попробуйте чуть позже." : "Не удалось обновить вопросы."), "error", 3600);
+        return;
+      }
+      pkg.quiz = data.quiz;
+      renderQuiz(pkg, { keepSeen: true });
+      showToast(`Составлены ${data.quiz.length} новых вопросов по лекции!`, "success", 2800);
+    } catch (err) {
+      console.warn("Quiz regeneration error:", err);
+      showToast("Ошибка сети при составлении новых вопросов.", "error", 3200);
+    } finally {
+      state.quizRegenerating = false;
+      syncQuizUI();
+    }
   }
 
   function syncQuizUI() {
@@ -1098,199 +1264,183 @@
     const total = questions.length;
     const navEl = $("quizNavPills");
     const focusWrap = $("quizFocusWrap");
-    const listEl = $("quizList");
     const summaryCard = $("quizResultInline");
-    const bodyPane = $("quizBodyPane");
+    const footerEl = $("quizPinnedFooter");
     const scoreBox = $("quizScoreBox");
     const progLine = $("quizProgressLine");
+    const regenBtn = $("btnRegenerateQuiz");
+    const regenSumBtn = $("btnQuizRegenerateSummary");
 
-    document.querySelectorAll(".btn-quiz-mode").forEach((b) => {
-      b.classList.toggle("active", b.dataset.quizMode === state.quizMode);
-    });
-    if (bodyPane) bodyPane.dataset.quizMode = state.quizMode;
+    if (regenBtn) {
+      regenBtn.disabled = state.quizRegenerating || !state.currentPkg;
+      regenBtn.classList.toggle("is-loading", state.quizRegenerating);
+      const lbl = regenBtn.querySelector(".quiz-regen-label");
+      if (lbl) lbl.textContent = state.quizRegenerating ? "Составляем…" : "Новые вопросы";
+    }
+    if (regenSumBtn) regenSumBtn.disabled = state.quizRegenerating;
+
+    if (state.quizRegenerating) {
+      summaryCard?.classList.add("hidden");
+      footerEl?.classList.add("hidden");
+      focusWrap?.classList.remove("hidden");
+      if (focusWrap) {
+        focusWrap.innerHTML = `
+          <div class="quiz-loading-card">
+            <div class="quiz-loading-spinner" aria-hidden="true"></div>
+            <div style="font-weight:700;color:var(--text);">Составляем новые вопросы по лекции…</div>
+            <div style="font-size:0.84rem;">ИИ подбирает свежие формулировки без повторения прошлых вопросов (3–6 сек).</div>
+          </div>`;
+      }
+      return;
+    }
 
     if (!total) {
       if (navEl) navEl.innerHTML = "";
-      if (focusWrap) focusWrap.innerHTML = `<div class="history-info" style="text-align:center;">Вопросы теста пока не сформированы.</div>`;
-      if (listEl) listEl.innerHTML = "";
+      summaryCard?.classList.add("hidden");
+      footerEl?.classList.add("hidden");
+      focusWrap?.classList.remove("hidden");
+      if (focusWrap) focusWrap.innerHTML = `<div class="history-info" style="text-align:center;">Вопросы теста пока не сформированы. Нажмите «Новые вопросы».</div>`;
+      if (scoreBox) scoreBox.textContent = "0 / 0";
       return;
     }
 
     state.quizIdx = Math.max(0, Math.min(total - 1, state.quizIdx));
-
-    let answeredCnt = 0;
-    let checkedCnt = 0;
-    let correctCnt = 0;
-    questions.forEach((q, i) => {
-      if (state.quizAnswers[i] !== undefined) answeredCnt++;
-      if (state.quizChecked[i]) {
-        checkedCnt++;
-        if (state.quizAnswers[i] === q.correctIndex) correctCnt++;
-      }
-    });
-    const issuesCnt = checkedCnt - correctCnt;
+    const stats = getQuizStats(questions);
+    const isGradedPhase = state.quizPhase === "summary" || state.quizPhase === "review";
+    const visible = getVisibleQuizIndices(questions);
+    if (state.quizPhase === "review" && !visible.includes(state.quizIdx)) {
+      state.quizIdx = visible[0] ?? 0;
+    }
 
     if (progLine) {
-      const pct = checkedCnt > 0 ? Math.round((checkedCnt / total) * 100) : Math.round((answeredCnt / total) * 100);
+      const pct = isGradedPhase ? stats.pct : Math.round((stats.answered / total) * 100);
       progLine.style.width = `${pct}%`;
     }
     if (scoreBox) {
-      if (checkedCnt === total) {
-        const pct = Math.round((correctCnt / total) * 100);
-        scoreBox.textContent = `Верно: ${correctCnt}/${total} (${pct}%)`;
-        scoreBox.style.borderColor = issuesCnt === 0 ? "var(--success)" : "var(--primary)";
-        scoreBox.style.color = issuesCnt === 0 ? "var(--success)" : "var(--primary)";
+      if (isGradedPhase) {
+        scoreBox.textContent = `Верно: ${stats.correct}/${total} (${stats.pct}%)`;
+        scoreBox.style.borderColor = stats.issues === 0 ? "var(--success)" : "var(--primary)";
+        scoreBox.style.color = stats.issues === 0 ? "var(--success)" : "var(--primary)";
       } else {
-        scoreBox.textContent = `Отвечено: ${answeredCnt} / ${total}`;
+        scoreBox.textContent = `Отвечено: ${stats.answered} / ${total}`;
         scoreBox.style.borderColor = "";
         scoreBox.style.color = "";
       }
     }
 
-    // Top Pinned 1..N Navigator Dots
+    // Top Pinned 1..N Navigator Dots (always clickable — clicking in summary jumps straight into Review!)
     if (navEl) {
       navEl.innerHTML = questions
         .map((q, i) => {
-          const isCur = state.quizMode === "focus" && !state.quizSummaryOpen && i === state.quizIdx;
+          const isCur = state.quizPhase !== "summary" && i === state.quizIdx;
+          const isDim = state.quizPhase === "review" && state.quizReviewFilter === "errors" && state.quizAnswers[i] === q.correctIndex;
           let stCls = "";
-          if (state.quizChecked[i]) {
-            stCls = state.quizAnswers[i] === q.correctIndex ? "is-correct" : "is-wrong";
+          if (isGradedPhase) {
+            if (state.quizAnswers[i] === undefined) stCls = "is-skipped";
+            else stCls = state.quizAnswers[i] === q.correctIndex ? "is-correct" : "is-wrong";
+          } else if (state.quizLockedCorrect[i]) {
+            stCls = "is-correct";
           } else if (state.quizAnswers[i] !== undefined) {
             stCls = "is-answered";
           }
-          return `<button type="button" class="quiz-nav-dot ${isCur ? "is-current" : ""} ${stCls}" data-nav-q="${i}" title="Вопрос ${i + 1}">${i + 1}</button>`;
+          return `<button type="button" class="quiz-nav-dot ${isCur ? "is-current" : ""} ${stCls} ${isDim ? "is-dimmed" : ""}" data-nav-q="${i}" title="Вопрос ${i + 1}">${i + 1}</button>`;
         })
         .join("");
       navEl.querySelectorAll("[data-nav-q]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const qi = Number(btn.dataset.navQ) || 0;
-          state.quizIdx = qi;
-          state.quizSummaryOpen = false;
-          if (state.quizMode === "list") {
-            syncQuizUI();
-            const card = listEl?.querySelector(`.quiz-card[data-q-idx="${qi}"]`);
-            card?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-          } else {
-            syncQuizUI();
+          if (state.quizPhase === "summary") {
+            state.quizPhase = "review";
+            state.quizReviewFilter = "all";
+          } else if (state.quizPhase === "review" && state.quizReviewFilter === "errors" && state.quizAnswers[qi] === questions[qi]?.correctIndex) {
+            state.quizReviewFilter = "all";
           }
+          state.quizIdx = qi;
+          syncQuizUI();
         });
       });
     }
 
-    const bindQuizInteractions = (container, mode) => {
-      if (!container) return;
-      container.querySelectorAll(".quiz-option").forEach((optEl) => {
+    const showSummary = state.quizPhase === "summary";
+    focusWrap?.classList.toggle("hidden", showSummary);
+    summaryCard?.classList.toggle("hidden", !showSummary);
+    footerEl?.classList.toggle("hidden", showSummary);
+
+    if (!showSummary && focusWrap) {
+      focusWrap.innerHTML = buildQuizCardHtml(questions[state.quizIdx], state.quizIdx, total);
+      focusWrap.querySelectorAll(".quiz-option").forEach((optEl) => {
         optEl.addEventListener("click", () => {
+          if (state.quizPhase !== "taking") return;
           const qi = Number(optEl.dataset.q);
           const oi = Number(optEl.dataset.o);
-          if (state.quizChecked[qi]) return;
+          if (state.quizLockedCorrect[qi]) return;
           state.quizAnswers[qi] = oi;
           syncQuizUI();
         });
       });
-      container.querySelectorAll("[data-hint-q]").forEach((btn) => {
+      focusWrap.querySelectorAll("[data-hint-q]").forEach((btn) => {
         btn.addEventListener("click", () => {
-          $(`quiz_hint_${mode}_${btn.dataset.hintQ}`)?.classList.toggle("hidden");
+          $(`quiz_hint_${btn.dataset.hintQ}`)?.classList.toggle("hidden");
         });
       });
-    };
-
-    const showSummary = state.quizMode === "focus" && state.quizSummaryOpen;
-    focusWrap?.classList.toggle("hidden", state.quizMode !== "focus" || showSummary);
-    listEl?.classList.toggle("hidden", state.quizMode !== "list");
-    summaryCard?.classList.toggle("hidden", !showSummary && !(state.quizMode === "list" && checkedCnt === total));
-
-    if (state.quizMode === "focus" && !showSummary && focusWrap) {
-      focusWrap.innerHTML = buildQuizCardHtml(questions[state.quizIdx], state.quizIdx, total, "focus");
-      bindQuizInteractions(focusWrap, "focus");
-    } else if (state.quizMode === "list" && listEl) {
-      listEl.innerHTML = questions.map((q, i) => buildQuizCardHtml(q, i, total, "list")).join("");
-      bindQuizInteractions(listEl, "list");
+      focusWrap.querySelectorAll("[data-jump-scene]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          jumpToVideoScene(Number(btn.dataset.jumpScene) || 0);
+        });
+      });
     }
 
-    if (showSummary || (state.quizMode === "list" && checkedCnt === total)) {
-      const pct = Math.round((correctCnt / total) * 100);
-      const totalIssues = total - correctCnt;
+    if (showSummary) {
+      const parts = [`Верно: ${stats.correct} из ${total}`];
+      if (stats.wrong > 0) parts.push(`Ошибок: ${stats.wrong}`);
+      if (stats.skipped > 0) parts.push(`Без ответа: ${stats.skipped}`);
       if ($("quizInlineTitle")) {
-        $("quizInlineTitle").textContent = `Верно: ${correctCnt} из ${total}${totalIssues > 0 ? ` · Ошибок/пропусков: ${totalIssues}` : " — отличный результат!"}`;
+        $("quizInlineTitle").textContent = stats.issues === 0
+          ? `Верно: ${stats.correct} из ${total} — отличный результат!`
+          : parts.join(" · ");
       }
       if ($("quizInlineSub")) {
-        $("quizInlineSub").textContent = totalIssues > 0
-          ? "Нажмите «Повторить ошибки» или откройте весь разбор, чтобы закрепить сложные моменты."
-          : "Вы уверенно усвоили все ключевые концепции лекции.";
+        $("quizInlineSub").textContent = stats.issues > 0
+          ? "Нажмите «Открыть весь разбор», чтобы постранично посмотреть все ошибки и пояснения, или «Повторить ошибки»."
+          : "Вы уверенно усвоили все ключевые концепции лекции. Попробуйте составить новые вопросы!";
       }
-      if ($("quizInlinePct")) $("quizInlinePct").textContent = `${pct}%`;
+      if ($("quizInlinePct")) $("quizInlinePct").textContent = `${stats.pct}%`;
       if ($("quizInlineBar")) {
-        $("quizInlineBar").style.width = `${pct}%`;
-        $("quizInlineBar").style.background = pct >= 70 ? "var(--success)" : "var(--primary)";
+        $("quizInlineBar").style.width = `${stats.pct}%`;
+        $("quizInlineBar").style.background = stats.pct >= 70 ? "var(--success)" : "var(--primary)";
       }
-      $("btnQuizReviewErrors")?.classList.toggle("hidden", totalIssues === 0);
-      if ($("btnQuizReviewErrors")) $("btnQuizReviewErrors").textContent = `Повторить ошибки (${totalIssues})`;
+      $("btnQuizReviewErrors")?.classList.toggle("hidden", stats.issues === 0);
+      if ($("btnQuizReviewErrors")) $("btnQuizReviewErrors").textContent = `Повторить ошибки (${stats.issues})`;
     }
 
-    // Pinned Footer Contextual Controls
+    // Pinned Footer Contextual Controls (taking vs review)
     const prevBtn = $("btnQuizPrev");
-    const primBtn = $("btnQuizPrimaryAction");
-    const checkAllBtn = $("btnCheckQuiz");
+    const nextBtn = $("btnQuizNext");
+    const resetBtn = $("btnResetQuiz");
     const filterBtn = $("btnQuizFilterErrors");
+    const submitBtn = $("btnQuizSubmit");
+    const backSumBtn = $("btnQuizBackSummary");
     const kbdHint = $("quizKbdHint");
 
-    if (state.quizMode === "focus") {
-      prevBtn?.classList.toggle("hidden", showSummary);
-      if (prevBtn) prevBtn.disabled = state.quizIdx <= 0;
-      primBtn?.classList.toggle("hidden", showSummary);
-      checkAllBtn?.classList.add("hidden");
-      filterBtn?.classList.add("hidden");
-      kbdHint?.classList.toggle("hidden", showSummary);
-      if (primBtn && !showSummary) {
-        const curChecked = Boolean(state.quizChecked[state.quizIdx]);
-        const isLast = state.quizIdx === total - 1;
-        if (!curChecked) {
-          primBtn.textContent = "Проверить ответ";
-        } else {
-          primBtn.textContent = isLast ? "Показать итог" : "Следующий →";
-        }
-      }
-    } else {
-      prevBtn?.classList.add("hidden");
-      primBtn?.classList.add("hidden");
-      kbdHint?.classList.add("hidden");
-      checkAllBtn?.classList.toggle("hidden", checkedCnt === total);
-      filterBtn?.classList.toggle("hidden", checkedCnt < total || issuesCnt === 0);
-      if (filterBtn) {
-        filterBtn.textContent = state.quizErrorsOnly ? "Показать все вопросы" : `Только ошибки (${issuesCnt})`;
-      }
-    }
-  }
+    if (!showSummary) {
+      const curPos = visible.indexOf(state.quizIdx);
+      if (prevBtn) prevBtn.disabled = curPos <= 0;
+      if (nextBtn) nextBtn.disabled = curPos === -1 || curPos >= visible.length - 1;
 
-  function handleQuizFocusPrimary() {
-    const questions = state.currentPkg?.quiz || [];
-    if (!questions.length) return;
-    if (!state.quizChecked[state.quizIdx]) {
-      if (state.quizAnswers[state.quizIdx] === undefined) {
-        showToast("Выберите один из вариантов ответа.", "info", 2200);
-        return;
+      const isReview = state.quizPhase === "review";
+      resetBtn?.classList.toggle("hidden", isReview);
+      filterBtn?.classList.toggle("hidden", !isReview || stats.issues === 0);
+      if (filterBtn && isReview && stats.issues > 0) {
+        filterBtn.textContent = state.quizReviewFilter === "errors"
+          ? `Все вопросы (${total})`
+          : `Только ошибки (${stats.issues})`;
       }
-      state.quizChecked[state.quizIdx] = true;
-      syncQuizUI();
-      return;
+      submitBtn?.classList.toggle("hidden", isReview);
+      backSumBtn?.classList.toggle("hidden", !isReview);
+      if (kbdHint) {
+        kbdHint.textContent = isReview ? "← → · Esc к итогу" : "← → · 1–4";
+      }
     }
-    if (state.quizIdx < questions.length - 1) {
-      state.quizIdx++;
-      syncQuizUI();
-    } else {
-      // Check any skipped questions cleanly and open in-place summary
-      questions.forEach((_, i) => { state.quizChecked[i] = true; });
-      state.quizSummaryOpen = true;
-      syncQuizUI();
-    }
-  }
-
-  function checkQuizInPlace() {
-    const questions = state.currentPkg?.quiz || [];
-    if (!questions.length) return;
-    questions.forEach((_, i) => { state.quizChecked[i] = true; });
-    syncQuizUI();
   }
 
   function jumpToVideoScene(sceneIdx) {
@@ -1481,6 +1631,12 @@
         mEl.textContent = txt;
       }
     };
+    state.motionEngine.onMissingSceneAudio = (sceneIdx) => {
+      if (state.deafFirstMode || !state.currentPkg) return;
+      const sc = state.currentPkg.scenes?.[sceneIdx];
+      const lang = state.currentPkg.outputLang || state.outputLang || "ru";
+      if (sc) fetchSingleSceneTts(sceneIdx, sc, lang, "edge_neural", state.audioSessionToken, 24000);
+    };
 
     // Player controls + Keyboard shortcuts
     $("btnPlayPause")?.addEventListener("click", () => state.motionEngine.togglePlay());
@@ -1507,8 +1663,28 @@
       const ratio = Number(e.target.value) / 1000;
       state.motionEngine.seekTo(ratio * state.motionEngine.totalDuration);
     });
-    $("playbackSpeedSelect")?.addEventListener("change", (e) => {
-      state.motionEngine.setPlaybackSpeed(parseFloat(e.target.value) || 1.0);
+    $("btnSpeedToggle")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const menu = $("speedDropdown");
+      const willOpen = menu?.classList.contains("hidden");
+      document.querySelectorAll(".dropdown-menu").forEach((m) => m.classList.add("hidden"));
+      if (willOpen) menu?.classList.remove("hidden");
+      $("btnSpeedToggle")?.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    });
+    document.querySelectorAll("#speedDropdown .speed-opt").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const spd = parseFloat(btn.dataset.speed) || 1.0;
+        state.motionEngine.setPlaybackSpeed(spd);
+        if ($("speedPillLabel")) $("speedPillLabel").textContent = `${spd === 1 ? "1.0" : spd}×`;
+        document.querySelectorAll("#speedDropdown .speed-opt").forEach((b) => {
+          const isAct = b === btn;
+          b.classList.toggle("active", isAct);
+          b.setAttribute("aria-selected", isAct ? "true" : "false");
+        });
+        $("speedDropdown")?.classList.add("hidden");
+        $("btnSpeedToggle")?.setAttribute("aria-expanded", "false");
+      });
     });
     $("btnToggleTts")?.addEventListener("click", () => {
       const next = !state.motionEngine.ttsEnabled;
@@ -1718,71 +1894,93 @@
     $("btnDownloadPng")?.addEventListener("click", () => exportMindMap(true));
     $("btnCloseMmCard")?.addEventListener("click", () => $("mindmapFloatingCard")?.classList.add("hidden"));
 
-    // Quiz v5 controls (Focus Mode + List Mode + Keyboard 1-4 / Enter)
-    document.querySelectorAll(".btn-quiz-mode").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.quizMode = btn.dataset.quizMode === "list" ? "list" : "focus";
-        state.quizSummaryOpen = false;
-        syncQuizUI();
-      });
+    // Quiz v5.1 controls (Focus-Only FSM: taking -> summary -> review + Arrows + New Questions)
+    $("btnQuizPrev")?.addEventListener("click", () => stepQuizIndex(-1));
+    $("btnQuizNext")?.addEventListener("click", () => stepQuizIndex(1));
+    $("btnQuizSubmit")?.addEventListener("click", submitFullQuiz);
+    $("btnQuizBackSummary")?.addEventListener("click", () => {
+      state.quizPhase = "summary";
+      syncQuizUI();
     });
-    $("btnQuizPrev")?.addEventListener("click", () => {
-      if (state.quizIdx > 0) { state.quizIdx--; state.quizSummaryOpen = false; syncQuizUI(); }
-    });
-    $("btnQuizPrimaryAction")?.addEventListener("click", handleQuizFocusPrimary);
-    $("btnCheckQuiz")?.addEventListener("click", checkQuizInPlace);
-    $("btnResetQuiz")?.addEventListener("click", () => { if (state.currentPkg) renderQuiz(state.currentPkg); });
-    $("btnQuizRestartSummary")?.addEventListener("click", () => { if (state.currentPkg) renderQuiz(state.currentPkg); });
-    $("btnQuizOpenListReview")?.addEventListener("click", () => {
-      state.quizMode = "list";
-      state.quizSummaryOpen = false;
-      state.quizErrorsOnly = false;
+    $("btnResetQuiz")?.addEventListener("click", () => { if (state.currentPkg) renderQuiz(state.currentPkg, { keepSeen: true }); });
+    $("btnQuizRestartSummary")?.addEventListener("click", () => { if (state.currentPkg) renderQuiz(state.currentPkg, { keepSeen: true }); });
+    $("btnRegenerateQuiz")?.addEventListener("click", regenerateQuizQuestions);
+    $("btnQuizRegenerateSummary")?.addEventListener("click", regenerateQuizQuestions);
+    $("btnQuizOpenReview")?.addEventListener("click", () => {
+      state.quizPhase = "review";
+      state.quizReviewFilter = "all";
+      state.quizIdx = 0;
       syncQuizUI();
     });
     $("btnQuizReviewErrors")?.addEventListener("click", () => {
       const qs = state.currentPkg?.quiz || [];
-      const firstErr = qs.findIndex((q, i) => state.quizAnswers[i] !== q.correctIndex);
+      const locked = {};
+      let firstErr = -1;
+      qs.forEach((q, i) => {
+        if (state.quizAnswers[i] === q.correctIndex) {
+          locked[i] = true;
+        } else {
+          delete state.quizAnswers[i];
+          if (firstErr === -1) firstErr = i;
+        }
+      });
       if (firstErr !== -1) {
-        qs.forEach((q, i) => {
-          if (state.quizAnswers[i] !== q.correctIndex) {
-            delete state.quizAnswers[i];
-            delete state.quizChecked[i];
-          }
-        });
+        state.quizLockedCorrect = locked;
+        state.quizPhase = "taking";
+        state.quizReviewFilter = "all";
         state.quizIdx = firstErr;
-        state.quizMode = "focus";
-        state.quizSummaryOpen = false;
         syncQuizUI();
       }
     });
     $("btnQuizFilterErrors")?.addEventListener("click", () => {
-      state.quizErrorsOnly = !state.quizErrorsOnly;
+      state.quizReviewFilter = state.quizReviewFilter === "errors" ? "all" : "errors";
+      const qs = state.currentPkg?.quiz || [];
+      const vis = getVisibleQuizIndices(qs);
+      if (!vis.includes(state.quizIdx)) state.quizIdx = vis[0] ?? 0;
       syncQuizUI();
     });
 
-    // Keyboard shortcuts when Quiz tab is active in Focus mode
+    // Keyboard shortcuts when Quiz tab is active (cleanly guards focused buttons!)
     document.addEventListener("keydown", (e) => {
       const tag = (e.target?.tagName || "").toLowerCase();
-      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      if (tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable) return;
       const quizActive = $("tab-quiz")?.classList.contains("active") && state.workspaceStage === "results" && !state.drawerOpen;
-      if (!quizActive || state.quizMode !== "focus" || state.quizSummaryOpen || !state.currentPkg?.quiz?.length) return;
-      if (["1", "2", "3", "4"].includes(e.key)) {
+      if (!quizActive || state.quizRegenerating || !state.currentPkg?.quiz?.length) return;
+      if (state.quizPhase === "summary") return;
+
+      if (["1", "2", "3", "4"].includes(e.key) && state.quizPhase === "taking") {
         const oi = Number(e.key) - 1;
-        if (!state.quizChecked[state.quizIdx] && oi < (state.currentPkg.quiz[state.quizIdx]?.options?.length || 0)) {
+        if (!state.quizLockedCorrect[state.quizIdx] && oi < (state.currentPkg.quiz[state.quizIdx]?.options?.length || 0)) {
           state.quizAnswers[state.quizIdx] = oi;
           syncQuizUI();
         }
-      } else if (e.key === "Enter") {
+      } else if (e.key === "ArrowLeft") {
         e.preventDefault();
-        handleQuizFocusPrimary();
-      } else if (e.key === "ArrowLeft" && state.quizIdx > 0) {
+        stepQuizIndex(-1);
+      } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        state.quizIdx--;
+        stepQuizIndex(1);
+      } else if (e.key === "Escape" && state.quizPhase === "review") {
+        e.preventDefault();
+        state.quizPhase = "summary";
         syncQuizUI();
-      } else if (e.key === "ArrowRight" && state.quizIdx < state.currentPkg.quiz.length - 1) {
+      } else if (e.key === "Enter" && !e.target?.closest?.("button, a")) {
         e.preventDefault();
-        state.quizIdx++;
-        syncQuizUI();
+        if (state.quizPhase === "taking") {
+          if (e.metaKey || e.ctrlKey || state.quizIdx === state.currentPkg.quiz.length - 1) {
+            submitFullQuiz();
+          } else {
+            stepQuizIndex(1);
+          }
+        } else if (state.quizPhase === "review") {
+          const vis = getVisibleQuizIndices(state.currentPkg.quiz);
+          if (vis.indexOf(state.quizIdx) >= vis.length - 1) {
+            state.quizPhase = "summary";
+            syncQuizUI();
+          } else {
+            stepQuizIndex(1);
+          }
+        }
       }
     });
 
@@ -1799,7 +1997,10 @@
     bindDropdown("btnToggleTopMenu", "topToolsDropdown");
     bindDropdown("btnToggleUserMenu", "userDropdownMenu");
     bindDropdown("btnToggleExportMenu", "exportDropdownMenu");
-    document.addEventListener("click", () => document.querySelectorAll(".dropdown-menu").forEach((m) => m.classList.add("hidden")));
+    document.addEventListener("click", () => {
+      document.querySelectorAll(".dropdown-menu").forEach((m) => m.classList.add("hidden"));
+      $("btnSpeedToggle")?.setAttribute("aria-expanded", "false");
+    });
 
     // Export dropdown actions
     $("btnDownloadNotes")?.addEventListener("click", exportNotesDoc);

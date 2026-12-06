@@ -13,7 +13,7 @@ import posixpath
 import socket
 from urllib.parse import parse_qs, unquote, urlparse
 
-from backend.ai_pipeline import compute_content_hash, generate_study_package_sync
+from backend.ai_pipeline import compute_content_hash, generate_study_package_sync, regenerate_quiz_sync
 from backend.auth import (
     build_google_oauth_redirect,
     check_rate_limit,
@@ -49,6 +49,7 @@ from backend.db import (
     list_lectures_for_owner,
     save_course_cache,
     save_user_lecture,
+    update_lecture_payload_for_owner,
     utc_now_iso,
 )
 from backend.extractors import extract_uploaded_part, parse_multipart
@@ -150,7 +151,7 @@ class LectureAIHandler(http.server.SimpleHTTPRequestHandler):
             return self.send_json(200, {
                 "status": "ok",
                 "version": 5,
-                "pipelineRev": "v5.2",
+                "pipelineRev": "v5.3",
                 "dbEngine": "postgres" if USE_POSTGRES else "sqlite",
                 "aiConfigured": bool(GEMINI_API_KEY),
                 "proModel": GEMINI_PRO_MODEL,
@@ -464,6 +465,58 @@ class LectureAIHandler(http.server.SimpleHTTPRequestHandler):
                     "credits": new_credits,
                     "guestQuota": new_guest_quota,
                 },
+            }, cookies=cookies)
+
+        # ---- Free Anti-Spam Quiz Regeneration (Skill 04 Flash, 0 credits, updates owner lecture only) ----
+        if path == "/api/quiz/regenerate":
+            actor = resolve_actor(self)
+            cookies = [actor["guestCookie"]] if actor["guestCookie"] else []
+
+            if not check_rate_limit(f"quiz_regen_min:{actor['ipHash']}", max_requests=5, window_sec=60):
+                return self.send_json(429, {"error": "Слишком частые запросы на обновление теста. Подождите минуту."}, cookies=cookies)
+            if not check_rate_limit(f"quiz_regen_hr:{actor['ipHash']}", max_requests=20, window_sec=3600):
+                return self.send_json(429, {"error": "Достигнут часовой лимит обновления вопросов (20/час). Попробуйте позже."}, cookies=cookies)
+
+            lec_id = str(data.get("lectureId") or "").strip()
+            exclude_qs = data.get("excludeQuestions") if isinstance(data.get("excludeQuestions"), list) else []
+            try:
+                seed = int(data.get("seed") or 1)
+            except Exception:
+                seed = 1
+
+            pkg = get_lecture_for_owner(lec_id, actor["ownerKey"]) if lec_id else None
+            owned_in_db = pkg is not None
+            if not isinstance(pkg, dict):
+                raw_notes = data.get("notes") if isinstance(data.get("notes"), dict) else {}
+                raw_gloss = data.get("glossary") if isinstance(data.get("glossary"), list) else []
+                raw_scenes = data.get("scenes") if isinstance(data.get("scenes"), list) else []
+                if not raw_notes.get("sections") and not raw_gloss:
+                    return self.send_json(400, {"error": "Недостаточно данных лекции для составления новых вопросов."}, cookies=cookies)
+                pkg = {
+                    "courseTitle": str(data.get("courseTitle") or "Лекция")[:200],
+                    "outputLang": str(data.get("outputLang") or "ru").lower()[:2],
+                    "notes": raw_notes,
+                    "glossary": raw_gloss[:12],
+                    "scenes": [{"id": s.get("id"), "sectionId": s.get("sectionId")} for s in raw_scenes[:8] if isinstance(s, dict)],
+                }
+
+            try:
+                new_quiz, model_used = regenerate_quiz_sync(pkg, exclude_questions=exclude_qs, seed=seed)
+            except Exception as err:
+                print(f"[Quiz regenerate error] {err}")
+                return self.send_json(502, {"error": f"Не удалось составить новые вопросы: {err}"}, cookies=cookies)
+
+            if not new_quiz:
+                return self.send_json(502, {"error": "Не удалось сформировать новые вопросы по материалу."}, cookies=cookies)
+
+            if owned_in_db and lec_id:
+                pkg["quiz"] = new_quiz
+                update_lecture_payload_for_owner(lec_id, actor["ownerKey"], pkg)
+
+            return self.send_json(200, {
+                "quiz": new_quiz,
+                "count": len(new_quiz),
+                "modelUsed": model_used,
             }, cookies=cookies)
 
         # ---- Parallel Full-Batch Native Gemini TTS (ALL scenes at once -> ZERO pauses mid-video!) ----

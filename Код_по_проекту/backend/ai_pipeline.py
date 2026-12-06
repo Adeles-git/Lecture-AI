@@ -451,6 +451,86 @@ def sanitize_scene_graph(raw_sg, max_beat=4):
         out["heroSub"] = _clip_word_safe(raw_sg.get("heroSub") or "", 32)
         out["callouts"] = callouts
 
+    return _normalize_scene_graph_beats(out, max_beat)
+
+
+def _normalize_scene_graph_beats(out, max_beat=4):
+    """Guarantees every sceneGraph starts animating immediately on Beat 0 (never blank at 00:00 or delayed to mid-scene)."""
+    if not isinstance(out, dict):
+        return out
+    eng = out.get("engine")
+
+    def _primary_items():
+        if eng == "token_pipeline":
+            return out.get("tokens") or []
+        if eng == "attention_arcs":
+            return out.get("items") or []
+        if eng == "world_duel":
+            return [x for x in (out.get("left"), out.get("right")) if isinstance(x, dict)]
+        if eng in ("flow_blueprint", "concept_constellation"):
+            return out.get("nodes") or []
+        if eng == "cutaway_inspector":
+            return out.get("layers") or []
+        if eng == "probability_race":
+            return out.get("bars") or []
+        if eng == "wave_dynamics":
+            return out.get("series") or []
+        if eng == "scale_fulcrum":
+            return (out.get("leftWeights") or []) + (out.get("rightWeights") or [])
+        if eng == "hero_dissection":
+            return out.get("callouts") or []
+        return []
+
+    def _all_timed_items():
+        items = list(_primary_items())
+        for key in ("outputCells", "links", "edges", "markers"):
+            arr = out.get(key)
+            if isinstance(arr, list):
+                items.extend(x for x in arr if isinstance(x, dict))
+        if isinstance(out.get("takeaway"), dict):
+            items.append(out["takeaway"])
+        return items
+
+    primaries = _primary_items()
+    if primaries:
+        min_b = min(int(x.get("beat", 0)) for x in primaries if isinstance(x, dict))
+        # For token_pipeline, inputBar is already visible on beat 0; only rebase if tokens start >= 2
+        if (eng == "token_pipeline" and min_b >= 2) or (eng != "token_pipeline" and min_b > 0):
+            shift = min_b - 1 if eng == "token_pipeline" else min_b
+            for it in _all_timed_items():
+                if "beat" in it:
+                    it["beat"] = max(0, min(max_beat, int(it["beat"]) - shift))
+
+    if eng == "probability_race":
+        bars = out.get("bars") or []
+        if bars:
+            bars[0]["beat"] = 0
+            if len(bars) >= 3 and int(bars[1].get("beat", 1)) > 1:
+                bars[1]["beat"] = 0
+    elif eng == "world_duel":
+        if isinstance(out.get("left"), dict):
+            out["left"]["beat"] = 0
+        if isinstance(out.get("right"), dict) and int(out["right"].get("beat", 1)) > 1:
+            out["right"]["beat"] = 1
+    elif eng == "flow_blueprint":
+        node_beats = {nd["id"]: int(nd.get("beat", 0)) for nd in (out.get("nodes") or []) if isinstance(nd, dict)}
+        for ed in (out.get("edges") or []):
+            if isinstance(ed, dict):
+                fb = node_beats.get(ed.get("from"), 0)
+                tb = node_beats.get(ed.get("to"), 0)
+                ed["beat"] = max(int(ed.get("beat", 0)), fb, tb)
+                ed["beat"] = min(max_beat, ed["beat"])
+    elif eng == "hero_dissection":
+        callouts = out.get("callouts") or []
+        # Auto-balance left/right so renderer (max 2 per side) never silently drops callouts
+        left_cnt = sum(1 for c in callouts if c.get("side") == "left")
+        right_cnt = len(callouts) - left_cnt
+        if left_cnt > 2 or right_cnt > 2:
+            for idx, c in enumerate(callouts):
+                c["side"] = "left" if idx % 2 == 0 else "right"
+        if callouts:
+            callouts[0]["beat"] = 0
+
     return out
 
 
@@ -1185,9 +1265,13 @@ def _normalize_package(course_title_hint, output_lang, kg, notes_mm, video_out, 
                 tpl = template_cycle[s_idx % len(template_cycle)]
 
         beats = _split_dhh_beats(sc.get("beats"), sc.get("narration"), max_beats=5)
-        narration = str(sc.get("narration") or " ".join(beats)).strip()
-        if not narration and beats:
-            narration = " ".join(beats)
+        raw_nar = str(sc.get("narration") or "").strip()
+        joined_beats = " ".join(beats).strip()
+        # Keep narration tightly aligned to DHH beats so TTS never drifts or runs over-long on uploaded files
+        if not raw_nar or (joined_beats and len(raw_nar) > len(joined_beats) + 85):
+            narration = joined_beats
+        else:
+            narration = raw_nar
 
         # Normalize per-beat highlightKeywords (synchronized caption <-> visual anchor for DHH learners)
         raw_kws = sc.get("highlightKeywords") if isinstance(sc.get("highlightKeywords"), list) else []
@@ -1244,32 +1328,8 @@ def _normalize_package(course_title_hint, output_lang, kg, notes_mm, video_out, 
         sec["linkedSceneIndex"] = sec_to_scene.get(sec["id"], min(max(0, len(scenes) - 1), i))
 
     # Quiz (meaningful questions + 4 balanced options)
-    quiz = []
     raw_qs = quiz_out.get("questions") if isinstance(quiz_out.get("questions"), list) else []
-    for q_idx, q in enumerate(raw_qs[:12]):
-        if not isinstance(q, dict):
-            continue
-        q_text = str(q.get("question") or "").strip()
-        opts = [str(o).strip() for o in (q.get("options") or []) if str(o).strip()]
-        if not q_text or len(opts) < 4:
-            continue
-        opts = opts[:4]
-        c_idx = int(q.get("correctIndex") if isinstance(q.get("correctIndex"), int) else 0)
-        if c_idx < 0 or c_idx >= 4:
-            c_idx = 0
-        sec_id = str(q.get("sectionId") or "")
-        quiz.append({
-            "id": str(q.get("id") or f"q_{q_idx+1}"),
-            "number": len(quiz) + 1,
-            "sectionId": sec_id,
-            "category": str(q.get("category") or "Понимание").strip(),
-            "question": q_text,
-            "options": opts,
-            "correctIndex": c_idx,
-            "explanation": str(q.get("explanation") or "").strip(),
-            "hint": str(q.get("hint") or "").strip(),
-            "linkedSceneIndex": sec_to_scene.get(sec_id, min(max(0, len(scenes) - 1), q_idx % max(1, len(scenes)))),
-        })
+    quiz = _normalize_quiz_questions(raw_qs, scenes)
 
     return {
         "version": 5,
@@ -1842,8 +1902,11 @@ async def _generate_package_async(course_title, lecture_text, glossary_text="", 
         video_out = _coerce_dict_output(video_out, "scenes")
         quiz_out = _coerce_dict_output(quiz_out, "questions")
 
-        # STAGE 3 (v5): Skill 05 Motion Scene Graph Art Director (fast compact JSON -> Editorial Layout Compiler!)
+        # STAGE 3 (v5): Pre-normalize DHH beats so Skill 05 sees exact final beat counts!
         raw_scenes = video_out.get("scenes") if isinstance(video_out.get("scenes"), list) else []
+        for sc in raw_scenes:
+            if isinstance(sc, dict):
+                sc["beats"] = _split_dhh_beats(sc.get("beats"), sc.get("narration"), max_beats=5)
         sg_map, u5 = await _generate_scene_graphs_chunked(session, raw_scenes, lang, preferred_model=u3.get("model") or proven_model)
         glossary_list = kg.get("glossary") if isinstance(kg.get("glossary"), list) else []
         for s_idx, sc in enumerate(raw_scenes):
@@ -1871,6 +1934,228 @@ async def _generate_package_async(course_title, lecture_text, glossary_text="", 
             "gemini_v5_scene_graph",
             clean_text,
         )
+
+
+def _normalize_quiz_questions(raw_qs, scenes):
+    """Normalizes raw Skill-04 questions into the canonical v5 schema with linkedSceneIndex."""
+    scenes_list = scenes if isinstance(scenes, list) else []
+    sec_to_scene = {
+        str(sc.get("sectionId") or ""): idx
+        for idx, sc in enumerate(scenes_list)
+        if isinstance(sc, dict) and sc.get("sectionId")
+    }
+    quiz = []
+    seen_norm = set()
+    for q_idx, q in enumerate((raw_qs or [])[:12]):
+        if not isinstance(q, dict):
+            continue
+        q_text = str(q.get("question") or "").strip()
+        opts = [str(o).strip() for o in (q.get("options") or []) if str(o).strip()]
+        if not q_text or len(opts) < 4:
+            continue
+        norm_key = re.sub(r"\s+", " ", q_text.lower())[:90]
+        if norm_key in seen_norm:
+            continue
+        seen_norm.add(norm_key)
+        opts = opts[:4]
+        raw_c = q.get("correctIndex")
+        try:
+            c_idx = int(raw_c) if isinstance(raw_c, (int, float, str)) and str(raw_c).strip() != "" else 0
+        except Exception:
+            c_idx = 0
+        if c_idx < 0 or c_idx >= 4:
+            c_idx = 0
+        sec_id = str(q.get("sectionId") or "")
+        quiz.append({
+            "id": str(q.get("id") or f"q_{len(quiz)+1}"),
+            "number": len(quiz) + 1,
+            "sectionId": sec_id,
+            "category": str(q.get("category") or "Понимание").strip(),
+            "question": q_text,
+            "options": opts,
+            "correctIndex": c_idx,
+            "explanation": str(q.get("explanation") or "").strip(),
+            "hint": str(q.get("hint") or "").strip(),
+            "linkedSceneIndex": sec_to_scene.get(
+                sec_id,
+                min(max(0, len(scenes_list) - 1), q_idx % max(1, len(scenes_list))),
+            ),
+        })
+    return quiz
+
+
+def _build_local_fallback_quiz(pkg, lang="ru", exclude_questions=None, seed=0):
+    """Generates varied non-repeating fallback MCQs from existing notes & glossary if Gemini is unavailable."""
+    excl = {re.sub(r"\s+", " ", str(x or "").strip().lower())[:72] for x in (exclude_questions or []) if x}
+    glossary = [g for g in (pkg.get("glossary") or []) if isinstance(g, dict) and g.get("term") and g.get("plain")]
+    notes = pkg.get("notes") if isinstance(pkg.get("notes"), dict) else {}
+    sections = [s for s in (notes.get("sections") or []) if isinstance(s, dict) and s.get("title")]
+    scenes = pkg.get("scenes") if isinstance(pkg.get("scenes"), list) else []
+    seed_i = abs(int(seed or 0))
+    candidates = []
+
+    is_en = str(lang).startswith("en")
+    is_kk = str(lang).startswith("kk")
+
+    # Angle 1: Term -> Plain definition
+    for idx, g in enumerate(glossary):
+        others = [x["plain"] for j, x in enumerate(glossary) if j != idx]
+        while len(others) < 3:
+            others.append(
+                "Auxiliary visual decoration unrelated to the core mechanism." if is_en else
+                "Негізгі механизмге қатысы жоқ қосалқы элемент." if is_kk else
+                "Вспомогательная настройка, не влияющая на основной принцип работы."
+            )
+        rot = (idx + seed_i) % 4
+        opts = others[:3]
+        opts.insert(rot, g["plain"])
+        q_txt = (
+            f"What does the concept «{g['term']}» mean in this lecture?" if is_en else
+            f"Бұл дәрісте «{g['term']}» ұғымы нені білдіреді?" if is_kk else
+            f"Какую роль выполняет понятие «{g['term']}» в контексте лекции?"
+        )
+        candidates.append({
+            "id": f"rq_t_{idx+1}_{seed_i}",
+            "sectionId": sections[idx % len(sections)]["id"] if sections else "sec_1",
+            "category": "Термины" if not is_en else "Terms",
+            "question": q_txt,
+            "options": opts,
+            "correctIndex": rot,
+            "explanation": f"{g['term']} — {g['plain']}",
+            "hint": f"Вспомните определение термина «{g['term']}» в словаре лекции." if not is_en else f"Check the glossary entry for {g['term']}.",
+        })
+
+    # Angle 2: Reverse (Definition -> Term)
+    if len(glossary) >= 4:
+        for idx, g in enumerate(glossary):
+            other_terms = [x["term"] for j, x in enumerate(glossary) if j != idx]
+            rot = (idx + seed_i + 1) % 4
+            opts = other_terms[:3]
+            opts.insert(rot, g["term"])
+            q_txt = (
+                f"Which term corresponds to: «{_clip_word_safe(g['plain'], 96)}»?" if is_en else
+                f"Қай термин келесі сипаттамаға сәйкес келеді: «{_clip_word_safe(g['plain'], 96)}»?" if is_kk else
+                f"Какой термин соответствует описанию: «{_clip_word_safe(g['plain'], 96)}»?"
+            )
+            candidates.append({
+                "id": f"rq_r_{idx+1}_{seed_i}",
+                "sectionId": sections[idx % len(sections)]["id"] if sections else "sec_1",
+                "category": "Применение" if not is_en else "Application",
+                "question": q_txt,
+                "options": opts,
+                "correctIndex": rot,
+                "explanation": f"Правильный термин — {g['term']}: {g['plain']}",
+                "hint": f"Обратите внимание на ключевое действие в определении." if not is_en else "Focus on the primary action described.",
+            })
+
+    # Angle 3: Section key takeaways
+    for idx, sec in enumerate(sections):
+        kpts = [str(k).strip() for k in (sec.get("keyPoints") or []) if len(str(k).strip()) >= 16]
+        if not kpts:
+            continue
+        ans = _clip_word_safe(kpts[seed_i % len(kpts)], 115)
+        other_pts = [
+            _clip_word_safe(str(s.get("summary") or s.get("title")), 115)
+            for j, s in enumerate(sections)
+            if j != idx and (s.get("summary") or s.get("title"))
+        ]
+        while len(other_pts) < 3:
+            other_pts.append(
+                "Полный отказ от анализа исходных данных и переход к случайному выбору."
+                if not is_en else "Ignoring source data completely in favor of random guessing."
+            )
+        rot = (idx + seed_i + 2) % 4
+        opts = other_pts[:3]
+        opts.insert(rot, ans)
+        q_txt = (
+            f"Which statement accurately reflects «{sec['title']}»?" if is_en else
+            f"«{sec['title']}» бөлімі бойынша қай тұжырым дұрыс?" if is_kk else
+            f"Какое утверждение точнее всего раскрывает раздел «{sec['title']}»?"
+        )
+        candidates.append({
+            "id": f"rq_s_{idx+1}_{seed_i}",
+            "sectionId": str(sec.get("id") or f"sec_{idx+1}"),
+            "category": "Понимание" if not is_en else "Comprehension",
+            "question": q_txt,
+            "options": opts,
+            "correctIndex": rot,
+            "explanation": str(sec.get("summary") or ans),
+            "hint": f"Перечитайте ключевой тезис раздела «{sec['title']}»." if not is_en else f"Review section «{sec['title']}».",
+        })
+
+    fresh = [c for c in candidates if re.sub(r"\s+", " ", c["question"].lower())[:72] not in excl]
+    ordered = (fresh + [c for c in candidates if c not in fresh])[:8]
+    return _normalize_quiz_questions(ordered, scenes)
+
+
+async def _regenerate_quiz_async(pkg, exclude_questions=None, seed=0):
+    """Generates a brand-new set of non-repeating quiz questions for an existing lecture via Skill 04 (Flash)."""
+    lang = str(pkg.get("outputLang") or "ru").lower()[:2]
+    notes = pkg.get("notes") if isinstance(pkg.get("notes"), dict) else {}
+    sections = notes.get("sections") if isinstance(notes.get("sections"), list) else []
+    glossary = pkg.get("glossary") if isinstance(pkg.get("glossary"), list) else []
+    scenes = pkg.get("scenes") if isinstance(pkg.get("scenes"), list) else []
+    excl_clean = [str(x).strip()[:160] for x in (exclude_questions or []) if str(x or "").strip()][:24]
+
+    if not GEMINI_API_KEY or aiohttp is None:
+        return _build_local_fallback_quiz(pkg, lang, excl_clean, seed), "local_fallback"
+
+    digest = {
+        "courseTitle": str(pkg.get("courseTitle") or "Лекция")[:180],
+        "tldr": str(notes.get("tldr") or "")[:400],
+        "examChecklist": [str(x)[:160] for x in (notes.get("examChecklist") or [])[:6]],
+        "glossary": [
+            {"id": g.get("id"), "term": g.get("term"), "plain": g.get("plain")}
+            for g in glossary[:10]
+            if isinstance(g, dict)
+        ],
+        "sections": [
+            {
+                "id": s.get("id") or f"sec_{i+1}",
+                "title": s.get("title"),
+                "summary": str(s.get("summary") or "")[:360],
+                "keyPoints": [str(k)[:180] for k in (s.get("keyPoints") or [])[:4]],
+            }
+            for i, s in enumerate(sections[:6])
+            if isinstance(s, dict)
+        ],
+    }
+
+    sys_04 = load_skill_prompt("04_quiz_master.md", lang)
+    excl_block = "\n".join(f"- {q}" for q in excl_clean) if excl_clean else "(none)"
+    user_p = (
+        f"Verified Lecture Digest JSON:\n{json.dumps(digest, ensure_ascii=False)}\n\n"
+        f"Variation Seed: {int(seed or 1)}\n"
+        f"PREVIOUSLY ASKED QUESTIONS — DO NOT REPEAT, REUSE, OR MERELY REWORD THESE:\n{excl_block}\n\n"
+        f"Generate 6 to 8 BRAND-NEW, fresh multiple-choice questions testing different angles, practical scenarios, "
+        f"cause-effect relationships, and edge cases from the lecture. Keep exact sectionId values from sections above."
+    )
+
+    connector = aiohttp.TCPConnector(ssl=SSL_CONTEXT, limit=2)
+    try:
+        async with aiohttp.ClientSession(connector=connector) as session:
+            quiz_out, u = await _call_gemini_json(
+                session,
+                sys_04,
+                user_p,
+                temperature=0.68,
+                max_output_tokens=3072,
+                fast_only=True,
+                req_timeout=22,
+            )
+        quiz_dict = _coerce_dict_output(quiz_out, "questions")
+        raw_qs = quiz_dict.get("questions") if isinstance(quiz_dict.get("questions"), list) else []
+        norm = _normalize_quiz_questions(raw_qs, scenes)
+        if len(norm) >= 3:
+            return norm, str(u.get("model") or "gemini-flash")
+    except Exception as err:
+        print(f"[Quiz regenerate Gemini fallback] {err}")
+
+    return _build_local_fallback_quiz(pkg, lang, excl_clean, seed), "local_fallback"
+
+
+def regenerate_quiz_sync(pkg, exclude_questions=None, seed=0):
+    return run_async(_regenerate_quiz_async(pkg, exclude_questions=exclude_questions, seed=seed), timeout=30)
 
 
 def compute_content_hash(course_title, lecture_text, glossary_text, output_lang):

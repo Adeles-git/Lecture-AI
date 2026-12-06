@@ -332,6 +332,7 @@ def save_course_cache(cache_key, course_title, output_lang, model_used, tokens_i
 def save_user_lecture(owner_key, user_id, guest_id, content_hash, output_lang, payload_obj):
     now = utc_now_iso()
     lec_id = payload_obj.get("lectureId") or f"lec_{uuid.uuid4().hex[:10]}"
+    payload_obj["lectureId"] = lec_id
     meta = payload_obj.get("meta") or {}
     tokens_in = int(meta.get("tokensInput") or 0)
     tokens_out = int(meta.get("tokensOutput") or 0)
@@ -409,9 +410,23 @@ def get_lecture_for_owner(lec_id, owner_key):
     if not row:
         return None
     try:
-        return json.loads(row["payload_json"])
+        parsed = json.loads(row["payload_json"])
+        if isinstance(parsed, dict):
+            parsed.setdefault("lectureId", row["id"])
+        return parsed
     except Exception:
         return None
+
+
+def update_lecture_payload_for_owner(lec_id, owner_key, payload_obj):
+    if not lec_id or not owner_key or not isinstance(payload_obj, dict):
+        return 0
+    payload_obj["lectureId"] = lec_id
+    payload_str = json.dumps(payload_obj, ensure_ascii=False)
+    return db_execute(
+        "UPDATE lectures SET payload_json = ? WHERE id = ? AND owner_key = ?",
+        (payload_str, lec_id, owner_key),
+    )
 
 
 def delete_lecture_for_owner(lec_id, owner_key):
