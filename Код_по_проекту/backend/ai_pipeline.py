@@ -663,6 +663,9 @@ async def _resolve_model_candidates(session, fast_only=False, preferred_model=No
             and "robotics" not in low
             and "computer-use" not in low
             and "deep-research" not in low
+            and "omni" not in low
+            and "live" not in low
+            and "-exp" not in low
         )
 
     now = time.time()
@@ -675,23 +678,37 @@ async def _resolve_model_candidates(session, fast_only=False, preferred_model=No
         text_models = [m for m in avail if _is_text_llm(m)]
 
         if not fast_only:
-            if GEMINI_PRO_MODEL in avail_set and GEMINI_PRO_MODEL not in chosen:
-                chosen.append(GEMINI_PRO_MODEL)
-            for m in text_models:
-                if ("pro" in m.lower() or "carbon" in m.lower()) and m not in chosen:
-                    chosen.append(m)
-                    break
-        flash_models = sorted(
+            for pro_m in (GEMINI_PRO_MODEL, "gemini-2.5-pro"):
+                if pro_m in avail_set and pro_m not in chosen:
+                    chosen.append(pro_m)
+
+        priority_flash = [
+            "gemini-2.5-flash",
+            "gemini-3-flash-preview",
+            "gemini-flash-latest",
+            "gemini-2.0-flash",
+        ]
+        priority_lite = [
+            "gemini-2.5-flash-lite",
+            "gemini-3.1-flash-lite-preview",
+            "gemini-flash-lite-latest",
+            "gemini-2.0-flash-lite",
+        ]
+        for m in priority_flash + priority_lite:
+            if m in avail_set and m not in chosen:
+                chosen.append(m)
+
+        remaining_flash = sorted(
             [m for m in text_models if "flash" in m.lower() and "lite" not in m.lower() and m not in chosen],
             reverse=True,
         )
-        for m in flash_models[:3]:
+        for m in remaining_flash[:2]:
             chosen.append(m)
-        lite_models = sorted(
+        remaining_lite = sorted(
             [m for m in text_models if "lite" in m.lower() and m not in chosen],
             reverse=True,
         )
-        for m in lite_models[:2]:
+        for m in remaining_lite[:2]:
             chosen.append(m)
     else:
         pool = list(GEMINI_FALLBACK_MODELS) if fast_only else ([GEMINI_PRO_MODEL] + list(GEMINI_FALLBACK_MODELS))
@@ -701,7 +718,7 @@ async def _resolve_model_candidates(session, fast_only=False, preferred_model=No
 
     fresh = [m for m in chosen if _QUOTA_SKIP_UNTIL.get(m, 0) <= now]
     skipped = [m for m in chosen if _QUOTA_SKIP_UNTIL.get(m, 0) > now]
-    return (fresh + skipped)[:6]
+    return (fresh + skipped)[:12]
 
 
 def _thinking_config_for(model_id, no_thinking=False):
@@ -807,7 +824,8 @@ async def _call_gemini_json(
                     break
                 if attempt == 0:
                     await asyncio.sleep(0.4)
-    raise RuntimeError(" | ".join(errors[:4]) or "All Gemini models failed")
+    print(f"[Gemini all models failed] tried={candidates} errors={errors}")
+    raise RuntimeError(" | ".join(errors[:8]) or "All Gemini models failed")
 
 
 # ---- Hardened Allowlist SVG Sanitizer (Anti Prompt-Injection / Stored XSS) ----
