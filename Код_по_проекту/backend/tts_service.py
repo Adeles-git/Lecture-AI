@@ -536,7 +536,7 @@ async def _edge_synthesize_one_guarded(cleaned, lang, voice, attempts=2, base_ba
         async with sem:
             conn = aiohttp.TCPConnector(ssl=SSL_CONTEXT, limit=2) if aiohttp is not None else None
             try:
-                entry = await _synthesize_via_edge_neural(cleaned, lang, connector=conn)
+                entry = await asyncio.wait_for(_synthesize_via_edge_neural(cleaned, lang, connector=conn), timeout=16.0)
                 # Gentle 150ms pacing pause prevents cloud-IP WebSocket burst close 1006!
                 await asyncio.sleep(0.15)
                 return entry
@@ -562,6 +562,7 @@ async def _run_edge_neural_batch(prepared_items, lang="ru"):
     voice = _edge_voice_for_lang(lang)
     results = [None] * len(prepared_items)
     failed_indices = []
+    deadline = time.time() + 48.0
 
     # Pass 1: Serve cache hits immediately, synthesize uncached scenes sequentially (0 burst)
     for p in prepared_items:
@@ -576,6 +577,10 @@ async def _run_edge_neural_batch(prepared_items, lang="ru"):
         if cached is not None:
             results[idx] = _pack_scene_result(idx, cached, beats, lang=lang, cached=True)
             continue
+        if time.time() >= deadline:
+            failed_indices.append(idx)
+            results[idx] = {"sceneIndex": idx, "ok": False, "error": "Batch time budget reached", "tokensUsed": 0}
+            continue
         try:
             entry = await _edge_synthesize_one_guarded(cleaned, lang, voice, attempts=2, base_backoff=0.45)
             _write_cache(ck, entry)
@@ -584,14 +589,16 @@ async def _run_edge_neural_batch(prepared_items, lang="ru"):
             failed_indices.append(idx)
             results[idx] = {"sceneIndex": idx, "ok": False, "error": str(err), "tokensUsed": 0}
 
-    # Pass 2: Calm backfill for any scene that dropped in Pass 1 (guarantees 5/5 audio from scene 0!)
-    if failed_indices:
-        await asyncio.sleep(0.6)
+    # Pass 2: Calm backfill for any scene that dropped in Pass 1 (while staying well under Render's 100s proxy limit)
+    if failed_indices and time.time() < deadline + 16.0:
+        await asyncio.sleep(0.5)
         for idx in failed_indices:
+            if time.time() >= deadline + 16.0:
+                break
             p = prepared_items[idx]
             ck = _cache_key(p["cleaned"], lang, "edge_neural", voice)
             try:
-                entry = await _edge_synthesize_one_guarded(p["cleaned"], lang, voice, attempts=2, base_backoff=0.8)
+                entry = await _edge_synthesize_one_guarded(p["cleaned"], lang, voice, attempts=1, base_backoff=0.6)
                 _write_cache(ck, entry)
                 results[idx] = _pack_scene_result(idx, entry, p["beats"], lang=lang, cached=False)
             except Exception as err:

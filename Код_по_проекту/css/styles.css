@@ -1161,7 +1161,7 @@ button, [role="tab"], label.quiz-option {
 
 .player-column {
   width: min(100%, calc((100dvh - 238px) * 16 / 9));
-  width: min(100cqw, calc((100cqh - 66px) * 16 / 9));
+  width: min(100cqw, calc((100cqh - 74px) * 16 / 9));
   max-width: 1120px;
   background: var(--surface);
   border-radius: 18px;
