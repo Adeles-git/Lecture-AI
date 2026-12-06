@@ -108,6 +108,9 @@ GEMINI_TTS_FALLBACK_MODELS = [
     if m.strip()
 ]
 GEMINI_TTS_VOICE = os.environ.get("GEMINI_TTS_VOICE", "Aoede").strip() or "Aoede"
+# Free Tier Gemini TTS has ~3 RPM / 10 RPD and aborts mid-batch on 5+ scene lectures.
+# Keep unified Edge Neural as fast 100%-consistent default; set ENABLE_GEMINI_TTS=1 on Paid Tier.
+ENABLE_GEMINI_TTS = os.environ.get("ENABLE_GEMINI_TTS", "0").strip().lower() in ("1", "true", "yes")
 
 # Google OAuth 2.0
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()

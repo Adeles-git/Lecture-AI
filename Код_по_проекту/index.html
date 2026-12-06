@@ -5,44 +5,47 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <meta name="theme-color" content="#f7f6f3" />
+  <meta name="theme-color" content="#f7f6f2" />
   <link rel="manifest" href="/manifest.json" />
-  <title>Lecture AI — Конспект, Mind Map, тест и 2D-видео по лекции</title>
+  <title>Lecture AI — 2D-видео, конспект, Mind Map и тест по лекции</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="css/styles.css" />
 </head>
 <body>
-  <!-- ВЕРХНЯЯ ПАНЕЛЬ (Warm Alabaster Glass — Cursor × Linear × Cal.com) -->
+  <!-- ПАРЯЩАЯ СТЕКЛЯННАЯ ШАПКА (56px · Cal.com × Linear × Cursor) -->
   <header class="topbar no-print" role="banner">
     <div class="topbar-inner">
       <div class="brand-group">
-        <button type="button" class="btn-icon-toggle" id="btnToggleSidebar" title="Скрыть или показать панель ввода" aria-label="Панель ввода">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
-          <span>Панель</span>
-        </button>
-        <div class="brand">
+        <a href="#" class="brand" id="brandHomeLink" aria-label="Lecture AI — на главную">
           <div class="brand-logo" aria-hidden="true">L</div>
-          <div>
-            <div class="brand-title">Lecture AI</div>
-            <div class="brand-sub">Умная адаптация лекций</div>
-          </div>
+          <span class="brand-title">Lecture AI</span>
+        </a>
+
+        <!-- Появляются только когда открыт результат: быстрый доступ к шторке Материалы и Новой лекции -->
+        <div class="stage-nav-pills hidden" id="resultsTopNav">
+          <span class="nav-hairline" aria-hidden="true"></span>
+          <button type="button" class="btn-ghost-pill" id="btnToggleSidebar" title="Открыть материалы и историю">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
+            <span>Материалы</span>
+          </button>
+          <button type="button" class="btn-ghost-pill" id="btnNewLecture" title="Начать новую лекцию">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span>Новая</span>
+          </button>
         </div>
       </div>
 
       <div class="topbar-controls">
-        <button type="button" class="btn-outline" id="btnNewLecture" title="Очистить экран и начать новую лекцию">
-          Новая лекция
-        </button>
-
-        <div class="a11y-group" role="group" aria-label="Настройки чтения и комфорта">
-          <button type="button" class="btn-chip active" id="btnFontNormal" title="Обычный шрифт">A</button>
-          <button type="button" class="btn-chip" id="btnFontLarge" title="Крупный шрифт">A+</button>
-          <button type="button" class="btn-chip" id="btnFontXLarge" title="Очень крупный шрифт">A++</button>
+        <!-- Единое управление шрифтом (сайт + субтитры видео!), Контраст и Спокойный режим -->
+        <div class="a11y-group" role="group" aria-label="Размер текста, контраст и анимации">
+          <button type="button" class="btn-chip active" id="btnFontNormal" data-text-scale="m" title="Обычный текст и субтитры">A</button>
+          <button type="button" class="btn-chip" id="btnFontLarge" data-text-scale="l" title="Крупный текст и субтитры">A+</button>
+          <button type="button" class="btn-chip" id="btnFontXLarge" data-text-scale="xl" title="Очень крупный текст и субтитры">A++</button>
           <span class="a11y-sep" aria-hidden="true"></span>
-          <button type="button" class="btn-chip" id="btnContrast" title="Режим высокого контраста (WCAG AAA)">Контраст</button>
-          <button type="button" class="btn-chip" id="btnReducedMotion" title="Спокойный режим: отключить декоративные анимации">Спокойный</button>
+          <button type="button" class="btn-chip" id="btnContrast" title="Высокий контраст (WCAG AAA)">Контраст</button>
+          <button type="button" class="btn-chip" id="btnReducedMotion" title="Спокойный режим (отключить декоративные анимации)">Спокойный</button>
         </div>
 
         <button type="button" class="quota-pill" id="btnOpenBillingTop" title="Баланс генераций и пакеты">
@@ -50,8 +53,7 @@
           <span id="quotaPillText">5 генераций</span>
         </button>
 
-        <!-- Кнопка входа (гость) или профиль (авторизован) -->
-        <button type="button" class="btn-primary-sm" id="btnOpenAuth">
+        <button type="button" class="btn-primary-pill" id="btnOpenAuth">
           Войти
         </button>
 
@@ -59,7 +61,7 @@
           <button type="button" class="user-profile-btn" id="btnToggleUserMenu" aria-expanded="false">
             <span class="user-avatar" id="userAvatarBadge">А</span>
             <span class="user-name-short" id="userNameShort">Аккаунт</span>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"/></svg>
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"/></svg>
           </button>
           <div class="dropdown-menu hidden" id="userDropdownMenu">
             <div class="user-menu-head">
@@ -72,10 +74,24 @@
         </div>
 
         <div class="dropdown-wrap">
-          <button type="button" class="btn-outline" id="btnToggleTopMenu" aria-expanded="false" aria-controls="topToolsDropdown">
-            Меню ▾
+          <button type="button" class="btn-ghost-pill" id="btnToggleTopMenu" aria-expanded="false" aria-controls="topToolsDropdown" aria-label="Меню">
+            <span>Меню</span>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
           </button>
           <div class="dropdown-menu hidden" id="topToolsDropdown">
+            <!-- Мобильные настройки доступности (всегда доступны на 390px!) -->
+            <div class="mobile-menu-a11y">
+              <div class="mobile-menu-a11y-row">
+                <button type="button" class="btn-chip active" data-mobile-scale="m">A</button>
+                <button type="button" class="btn-chip" data-mobile-scale="l">A+</button>
+                <button type="button" class="btn-chip" data-mobile-scale="xl">A++</button>
+              </div>
+              <div class="mobile-menu-a11y-row">
+                <button type="button" class="btn-chip" id="btnMobileContrast">Контраст</button>
+                <button type="button" class="btn-chip" id="btnMobileReducedMotion">Спокойный</button>
+              </div>
+            </div>
+            <button type="button" class="dropdown-item" id="btnMenuOpenHistory">История лекций (<span id="menuHistoryCount">0</span>)</button>
             <button type="button" class="dropdown-item" id="btnOpenPresetsModal">Примеры курсов</button>
             <button type="button" class="dropdown-item" id="btnOpenBilling">Тарифы и баланс</button>
             <button type="button" class="dropdown-item" id="btnOpenMobileModal">Открыть с телефона</button>
@@ -91,478 +107,361 @@
     <div class="flash-toast hidden" id="flashToast" role="status" aria-live="assertive"></div>
   </div>
 
-  <!-- РАБОЧЕЕ ПРОСТРАНСТВО -->
-  <main class="studio-workspace" id="studioWorkspace">
-    <!-- ЛЕВАЯ КОЛОНКА -->
-    <aside class="source-sidebar no-print" id="sourceSidebar" aria-label="Ввод материалов лекции">
-      <div class="sidebar-header">
-        <div>
-          <span class="step-badge">МАТЕРИАЛЫ</span>
-          <h2>Загрузка лекции</h2>
+  <!-- Затемнение для выдвижной шторки Материалы / История -->
+  <div class="drawer-backdrop hidden no-print" id="drawerBackdrop"></div>
+
+  <!-- РАБОЧАЯ СТУДИЯ (data-stage: home | generating | results) -->
+  <main class="studio-workspace" id="studioWorkspace" data-stage="home">
+
+    <!-- ЕДИНЫЙ AI-КОМПОЗЕР (на старте центрирован 720px; на результатах — выдвижная шторка Материалы!) -->
+    <section class="composer-shell no-print" id="studioComposer" aria-label="Ввод материалов и история">
+      <!-- Шапка выдвижной шторки (видна только в режиме Drawer) -->
+      <div class="drawer-top-bar">
+        <div class="drawer-mode-tabs" role="tablist">
+          <button type="button" class="drawer-tab active" data-drawer-tab="input" role="tab">Материалы</button>
+          <button type="button" class="drawer-tab" data-drawer-tab="history" role="tab">История (<span id="historyCountLabel">0</span>)</button>
         </div>
-        <button type="button" class="btn-link-sm" id="btnToggleHistoryView" title="Открыть или закрыть историю лекций">
-          История (<span id="historyCountLabel">0</span>)
-        </button>
+        <button type="button" class="btn-close-sm" id="btnCloseDrawer" title="Закрыть панель" aria-label="Закрыть">✕</button>
       </div>
 
-      <!-- Вкладки ввода -->
-      <div class="input-tabs" id="inputTabsBar" role="tablist">
-        <button type="button" class="input-tab active" data-input-tab="files" role="tab">Файлы и текст</button>
-        <button type="button" class="input-tab" data-input-tab="live" role="tab">Живая речь</button>
+      <!-- Чистый минималистичный заголовок на старте (без большой схемы, 4 квадратов и лишних текстов!) -->
+      <div class="home-hero-head">
+        <h1 class="home-hero-title">
+          Превратите лекцию в понятное 2D-видео, конспект, Mind Map и тест
+        </h1>
       </div>
 
-      <!-- Панель 1: Файлы и текст -->
-      <div class="input-panel active" id="panel-files">
-        <div class="dropzone" id="dropzone">
+      <!-- Панель ввода: Единый парящий AI-композер (NotebookLM × Cursor × Cal.com) -->
+      <div class="composer-panel active" id="panel-input">
+        <div class="composer-card" id="dropzone">
           <input type="file" id="fileInput" multiple accept=".txt,.md,.csv,.json,.doc,.docx,.rtf,.pptx,.pdf" hidden />
-          <div class="dropzone-icon" aria-hidden="true">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+
+          <!-- Чистое поле темы без громоздкой рамки -->
+          <input type="text" id="courseTitleInput" class="composer-title-input" placeholder="Название предмета или темы (необязательно)" aria-label="Название предмета или темы" />
+
+          <!-- Встроенная полоса Живой речи (открывается кнопкой 'Живая речь') -->
+          <div class="live-ribbon hidden" id="liveCaptureRibbon">
+            <div class="live-ribbon-top">
+              <div class="live-ribbon-status">
+                <span class="live-rec-dot" id="liveRecDot" aria-hidden="true"></span>
+                <span id="vadStatus">Готов к записи живой речи</span>
+              </div>
+              <div class="live-ribbon-controls">
+                <select id="liveLangSelect" class="pill-select-sm" aria-label="Язык лектора">
+                  <option value="ru-RU" selected>Русский</option>
+                  <option value="kk-KZ">Қазақша</option>
+                  <option value="en-US">English</option>
+                </select>
+                <button type="button" class="btn-live-pill" id="btnStartLive">Начать запись</button>
+                <button type="button" class="btn-close-sm" id="btnCloseLiveRibbon" title="Скрыть запись" aria-label="Скрыть">✕</button>
+              </div>
+            </div>
+            <div class="live-interim-line" id="liveCaptionsScreen" aria-live="polite">
+              Нажмите «Начать запись» — распознанная речь автоматически добавится в текст ниже.
+            </div>
           </div>
-          <div class="dropzone-title">Перетащите PPTX, PDF, DOCX или текст</div>
-          <div class="dropzone-sub">Презентации, силлабус, конспекты и методички</div>
-          <button type="button" class="btn-secondary" id="btnSelectFiles">Выбрать файл</button>
+
+          <!-- Основная область ввода текста или перетаскивания файлов -->
+          <textarea id="lectureTextInput" class="composer-textarea" rows="5" placeholder="Вставьте текст лекции или перетащите сюда презентацию PPTX, PDF, DOCX..."></textarea>
+
+          <!-- Список прикреплённых файлов -->
           <div class="uploaded-files-list" id="uploadedFilesList"></div>
+
+          <!-- Раскрываемый свой словарь терминов -->
+          <div class="composer-glossary-box hidden" id="composerGlossaryBox">
+            <textarea id="glossaryInput" class="composer-glossary-input" rows="2" placeholder="Свой словарь: Термин — объяснение (по одному в строке)"></textarea>
+          </div>
+
+          <!-- Нижняя объединённая панель инструментов внутри композера -->
+          <div class="composer-toolbar">
+            <div class="composer-tools-left">
+              <button type="button" class="btn-tool-pill" id="btnSelectFiles" title="Прикрепить презентацию PPTX, PDF, DOCX или текст">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                <span>Файл</span>
+              </button>
+              <button type="button" class="btn-tool-pill" id="btnToggleLiveRibbon" title="Распознавать живую речь преподавателя">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>
+                <span>Речь</span>
+              </button>
+              <button type="button" class="btn-tool-pill" id="btnToggleGlossaryBox" title="Добавить свой список терминов">
+                <span>Словарь</span>
+              </button>
+            </div>
+
+            <div class="composer-tools-right">
+              <div class="lang-switch" id="outputLangSwitch" role="group" aria-label="Язык результата">
+                <button type="button" class="btn-lang active" data-lang="ru">РУС</button>
+                <button type="button" class="btn-lang" data-lang="kk">ҚАЗ</button>
+                <button type="button" class="btn-lang" data-lang="en">ENG</button>
+              </div>
+
+              <label class="silent-chip-toggle" title="Создать видео только с субтитрами, без озвучки">
+                <input type="checkbox" id="deafFirstCheckbox" />
+                <span>Без звука</span>
+              </label>
+
+              <button type="button" class="btn-composer-submit" id="btnRunPipeline">
+                <span>Создать</span>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+              </button>
+            </div>
+          </div>
         </div>
 
-        <div class="form-group mt-12">
-          <label for="courseTitleInput">Название предмета / темы</label>
-          <input type="text" id="courseTitleInput" class="form-control" placeholder="Например: Архитектура — Сейсмостойкость зданий" />
-        </div>
-
-        <div class="form-group mt-10">
-          <label for="lectureTextInput">Текст лекции или слайдов</label>
-          <textarea id="lectureTextInput" class="form-control lecture-textarea" rows="7" placeholder="Вставьте текст лекции сюда или загрузите файл выше..."></textarea>
-        </div>
-
-        <details class="glossary-accordion mt-10">
-          <summary>Свой словарь терминов (необязательно)</summary>
-          <textarea id="glossaryInput" class="form-control mt-6" rows="3" placeholder="Термин — определение (по одному в строке)"></textarea>
-        </details>
-      </div>
-
-      <!-- Панель 2: Живая речь -->
-      <div class="input-panel" id="panel-live">
-        <div class="live-box" id="liveBox">
-          <div class="live-lang-row">
-            <label for="liveLangSelect">Язык лектора:</label>
-            <select id="liveLangSelect" class="speed-select">
-              <option value="ru-RU" selected>Русский</option>
-              <option value="kk-KZ">Қазақша</option>
-              <option value="en-US">English</option>
-            </select>
-          </div>
-          <div class="live-actions">
-            <button type="button" class="btn-live-start" id="btnStartLive">Начать запись</button>
-            <button type="button" class="btn-live-reset hidden" id="btnResetLive">Сбросить</button>
-          </div>
-          <div class="vad-bar">
-            <span class="live-rec-dot" id="liveRecDot" aria-hidden="true"></span>
-            <span class="vad-status" id="vadStatus">Готов к записи</span>
-          </div>
-          <div class="live-captions-screen" id="liveCaptionsScreen" aria-live="polite">
-            <div class="live-placeholder">Нажмите «Начать запись» во время лекции — распознанный текст сразу добавится в поле материалов.</div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Панель 3: История лекций (с явным выходом!) -->
-      <div class="input-panel" id="panel-history">
-        <div class="history-header-bar">
-          <button type="button" class="btn-history-back" id="btnCloseHistoryView">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg>
-            <span>Назад к материалам</span>
+        <!-- Компактная строка быстрого старта под композером (видна только на Home!) -->
+        <div class="home-quick-row">
+          <button type="button" class="quick-pill quick-pill-history" id="btnHomeOpenHistory">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            <span>История (<span id="homeHistoryCount">0</span>)</span>
           </button>
-          <button type="button" class="btn-close-sm" id="btnCloseHistoryX" title="Закрыть историю" aria-label="Закрыть историю">✕</button>
+          <span class="quick-sep" aria-hidden="true">·</span>
+          <span class="quick-label">Примеры:</span>
+          <button type="button" class="quick-pill" data-preset-key="ai">Трансформеры и RAG</button>
+          <button type="button" class="quick-pill" data-preset-key="arch">Сейсмоизоляция</button>
+          <button type="button" class="quick-pill" data-preset-key="biz">Юнит-экономика</button>
+          <button type="button" class="quick-pill" data-preset-key="kz">Қазақша (ЖИ)</button>
         </div>
+      </div>
+
+      <!-- Панель истории (внутри выдвижной шторки) -->
+      <div class="composer-panel" id="panel-history">
         <div class="history-info">
           Повторное открытие сохранённой лекции не тратит генерации.
         </div>
         <div class="history-list" id="historyList"></div>
       </div>
+    </section>
 
-      <!-- Нижняя панель запуска -->
-      <div class="sidebar-footer">
-        <div class="output-lang-box">
-          <div class="output-lang-label">Язык результата</div>
-          <div class="lang-switch" id="outputLangSwitch" role="group" aria-label="Язык результата">
-            <button type="button" class="btn-lang active" data-lang="ru">РУС</button>
-            <button type="button" class="btn-lang" data-lang="kk">ҚАЗ</button>
-            <button type="button" class="btn-lang" data-lang="en">ENG</button>
-          </div>
-          <label class="deaf-first-toggle mt-8" title="Создать только конспект, карту, тест и видео с субтитрами без озвучки">
-            <input type="checkbox" id="deafFirstCheckbox" />
-            <span>Без озвучки (только субтитры)</span>
-          </label>
-        </div>
-
-        <button type="button" class="btn-primary-xl" id="btnRunPipeline">
-          Создать учебный пакет
-        </button>
+    <!-- ЭКРАН ПРОГРЕССА ГЕНЕРАЦИИ (Центрированный чистый степпер 01-04 · Shopify × Cursor) -->
+    <section class="gen-stage-card hidden no-print" id="generationProgressStage" role="region" aria-live="polite">
+      <div class="gen-top-row">
+        <span class="gen-status-pill">
+          <span class="gen-pulse-dot" aria-hidden="true"></span>
+          <span id="genPhaseBadge">Собираем учебный пакет</span>
+        </span>
+        <span class="gen-eta-pill mono-num" id="genEtaLabel">Подготовка...</span>
       </div>
-    </aside>
 
-    <!-- ПРАВАЯ ГЛАВНАЯ СЦЕНА -->
-    <section class="stage-main" id="resultsSection" aria-label="Результаты обработки лекции">
-      <!-- Стартовый экран (NotebookLM Convergence Flow + Canva Color-Coded Bento + Cal.com Inline Chips) -->
-      <div class="empty-state-card" id="emptyStateStage">
-        <span class="hero-kicker">LECTURE AI · ВИЗУАЛЬНОЕ ОБУЧЕНИЕ</span>
-        <h2 class="hero-headline">
-          Превратите <span class="inline-chip chip-doc">PPTX / PDF</span> или <span class="inline-chip chip-speech">живую речь</span> в наглядное 2D-видео, конспект, Mind Map и тест
-        </h2>
-        <p class="hero-lead">
-          Создано с заботой о комфорте глаз и восприятии слабослышащих студентов: <span>чёткие субтитры с подсветкой терминов, наглядные схемы и ровный единый голос.</span>
-        </p>
-
-        <!-- Лёгкая SVG-схема сходимости (вдохновлена NotebookLM, 100% GPU, паузируется в Спокойном режиме) -->
-        <div class="convergence-visual" aria-hidden="true">
-          <svg viewBox="0 0 760 116" fill="none" xmlns="http://www.w3.org/2000/svg" class="convergence-svg">
-            <!-- Left source pills -->
-            <rect x="6" y="8" width="136" height="28" rx="14" class="conv-node" />
-            <text x="74" y="26" text-anchor="middle" class="conv-text">Презентация PPTX</text>
-
-            <rect x="6" y="44" width="136" height="28" rx="14" class="conv-node" />
-            <text x="74" y="62" text-anchor="middle" class="conv-text">Конспект / PDF</text>
-
-            <rect x="6" y="80" width="136" height="28" rx="14" class="conv-node" />
-            <text x="74" y="98" text-anchor="middle" class="conv-text">Живая речь</text>
-
-            <!-- Smooth Bezier paths into center hub -->
-            <path d="M142 22 C 218 22, 232 58, 304 58" class="conv-path" />
-            <path d="M142 58 L 304 58" class="conv-path" />
-            <path d="M142 94 C 218 94, 232 58, 304 58" class="conv-path" />
-
-            <!-- Animated flow overlays (disabled in reduced-motion) -->
-            <path d="M142 22 C 218 22, 232 58, 304 58" class="conv-flow conv-flow-1" />
-            <path d="M142 58 L 304 58" class="conv-flow conv-flow-2" />
-            <path d="M142 94 C 218 94, 232 58, 304 58" class="conv-flow conv-flow-3" />
-
-            <!-- Center Lecture AI synthesis hub -->
-            <rect x="304" y="34" width="152" height="48" rx="24" class="conv-hub" />
-            <text x="380" y="63" text-anchor="middle" class="conv-hub-text">Lecture AI</text>
-
-            <!-- Outgoing paths to 4 visual outputs -->
-            <path d="M456 58 C 528 58, 542 16, 616 16" class="conv-path" />
-            <path d="M456 58 C 528 58, 542 44, 616 44" class="conv-path" />
-            <path d="M456 58 C 528 58, 542 72, 616 72" class="conv-path" />
-            <path d="M456 58 C 528 58, 542 100, 616 100" class="conv-path" />
-
-            <path d="M456 58 C 528 58, 542 16, 616 16" class="conv-flow conv-flow-out-1" />
-            <path d="M456 58 C 528 58, 542 44, 616 44" class="conv-flow conv-flow-out-2" />
-            <path d="M456 58 C 528 58, 542 72, 616 72" class="conv-flow conv-flow-out-3" />
-            <path d="M456 58 C 528 58, 542 100, 616 100" class="conv-flow conv-flow-out-4" />
-
-            <!-- Right output badges -->
-            <rect x="616" y="4" width="138" height="24" rx="12" class="conv-out out-burg" />
-            <text x="685" y="20" text-anchor="middle" class="conv-out-text">2D-видеоурок</text>
-
-            <rect x="616" y="32" width="138" height="24" rx="12" class="conv-out out-teal" />
-            <text x="685" y="48" text-anchor="middle" class="conv-out-text">Конспект + словарь</text>
-
-            <rect x="616" y="60" width="138" height="24" rx="12" class="conv-out out-indigo" />
-            <text x="685" y="76" text-anchor="middle" class="conv-out-text">Mind Map схема</text>
-
-            <rect x="616" y="88" width="138" height="24" rx="12" class="conv-out out-amber" />
-            <text x="685" y="104" text-anchor="middle" class="conv-out-text">Экзамен-тест</text>
-          </svg>
-        </div>
-
-        <!-- 4 цветокодированные Bento-карточки (Canva × Cursor) -->
-        <div class="empty-features-row">
-          <div class="empty-feat feat-burg">
-            <span class="feat-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-            </span>
-            <strong>Наглядное 2D-видео</strong>
-            <span>8 визуальных схем-метафор, маркер сути и субтитры с подсветкой</span>
-          </div>
-          <div class="empty-feat feat-teal">
-            <span class="feat-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-            </span>
-            <strong>Структурный конспект</strong>
-            <span>Суть лекции, ключевые тезисы, шпаргалка и интерактивный словарь</span>
-          </div>
-          <div class="empty-feat feat-indigo">
-            <span class="feat-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/><line x1="10.5" y1="7.5" x2="6.5" y2="16.5"/><line x1="13.5" y1="7.5" x2="17.5" y2="16.5"/></svg>
-            </span>
-            <strong>Mind Map</strong>
-            <span>Полноэкранная карта понятий со связями и быстрым переходом к сцене</span>
-          </div>
-          <div class="empty-feat feat-amber">
-            <span class="feat-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
-            </span>
-            <strong>Умный тест</strong>
-            <span>Экзаменационные вопросы с мгновенным разбором прямо на месте</span>
-          </div>
-        </div>
-
-        <!-- Компактная 3-шаговая полоса прямо в карточке (Shopify hairline stepper) -->
-        <div class="hero-quick-steps">
-          <span><b class="mono-num">01</b> Загрузите файл или текст слева</span>
-          <span class="qs-dot">·</span>
-          <span><b class="mono-num">02</b> Выберите язык результата</span>
-          <span class="qs-dot">·</span>
-          <span><b class="mono-num">03</b> Нажмите «Создать учебный пакет»</span>
-        </div>
-
-        <div class="empty-cta-row">
-          <button type="button" class="btn-outline" id="btnEmptyTryPreset">Попробовать готовый пример</button>
+      <div class="gen-hero-row">
+        <div class="gen-percent mono-num" id="genPercentValue">0%</div>
+        <div class="gen-hero-copy">
+          <h2 id="genStageTitle">Анализируем материалы и термины...</h2>
+          <p id="genStageSub">Готовим понятный сценарий, уникальные векторные сцены и единую озвучку.</p>
         </div>
       </div>
 
-      <!-- Экран прогресса генерации (Shopify 01-04 Hairline Stepper + Cursor Status Log) -->
-      <div class="gen-stage-card hidden no-print" id="generationProgressStage" role="region" aria-live="polite">
-        <div class="gen-stage-surface">
-          <div class="gen-top-row">
-            <span class="gen-status-pill">
-              <span class="gen-pulse-dot" aria-hidden="true"></span>
-              <span id="genPhaseBadge">Собираем учебный пакет</span>
-            </span>
-            <span class="gen-eta-pill mono-num" id="genEtaLabel">Подготовка...</span>
-          </div>
+      <div class="gen-progress-track" role="progressbar" id="genProgressAria" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div class="gen-progress-fill" id="genProgressBarFill" style="width: 0%"></div>
+      </div>
 
-          <div class="gen-hero-row">
-            <div class="gen-percent mono-num" id="genPercentValue">0%</div>
-            <div class="gen-hero-copy">
-              <h2 id="genStageTitle">Анализируем материалы лекции...</h2>
-              <p id="genStageSub">Готовим визуальные схемы, конспект и ровную единую озвучку заранее, чтобы просмотр шёл без пауз.</p>
-            </div>
-          </div>
+      <div class="gen-milestones" id="genMilestones">
+        <div class="gen-step is-active" data-gen-step="1">
+          <span class="gen-step-num mono-num">01</span>
+          <span class="gen-step-label">Термины и структура</span>
+        </div>
+        <div class="gen-step" data-gen-step="2">
+          <span class="gen-step-num mono-num">02</span>
+          <span class="gen-step-label">Конспект, карта и тест</span>
+        </div>
+        <div class="gen-step" data-gen-step="3">
+          <span class="gen-step-num mono-num">03</span>
+          <span class="gen-step-label">Сценарий и 2D-анимация</span>
+        </div>
+        <div class="gen-step" data-gen-step="4">
+          <span class="gen-step-num mono-num">04</span>
+          <span class="gen-step-label">Единая озвучка</span>
+        </div>
+      </div>
 
-          <div class="gen-progress-track" role="progressbar" id="genProgressAria" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-            <div class="gen-progress-fill" id="genProgressBarFill" style="width: 0%"></div>
-          </div>
+      <div class="gen-cancel-row">
+        <button type="button" class="btn-ghost-pill" id="btnCancelGeneration">Отменить</button>
+      </div>
+    </section>
 
-          <div class="gen-milestones" id="genMilestones">
-            <div class="gen-step is-active" data-gen-step="1">
-              <span class="gen-step-num mono-num">01</span>
-              <span class="gen-step-label">Структура и термины</span>
+    <!-- ПОЛНОШИРИННАЯ СЦЕНА РЕЗУЛЬТАТОВ (100% чистая, без 3 плашек и без верхней полосы плеера!) -->
+    <section class="results-stage hidden" id="resultsContentWrap" aria-label="Результаты обработки лекции">
+      <div class="stage-header">
+        <h2 id="sec2-title" class="stage-course-title">Учебный пакет</h2>
+        <div class="stage-actions no-print">
+          <button type="button" class="btn-primary-pill" id="btnExportVideoTop">Скачать видео</button>
+          <div class="dropdown-wrap">
+            <button type="button" class="btn-outline-pill" id="btnToggleExportMenu" aria-expanded="false">
+              <span>Скачать файлы</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="dropdown-menu hidden" id="exportDropdownMenu">
+              <button type="button" class="dropdown-item" id="btnDownloadNotes">Конспект и словарь (.DOC)</button>
+              <button type="button" class="dropdown-item" id="btnPrintPdf">Печать / PDF</button>
+              <button type="button" class="dropdown-item" id="btnDownloadMindmap">Mind Map (.PNG)</button>
+              <button type="button" class="dropdown-item" id="btnDownloadQuiz">Тест с ответами (.DOC)</button>
+              <button type="button" class="dropdown-item" id="btnDownloadSrt">Субтитры (.SRT)</button>
             </div>
-            <div class="gen-step" data-gen-step="2">
-              <span class="gen-step-num mono-num">02</span>
-              <span class="gen-step-label">Конспект, карта и тест</span>
-            </div>
-            <div class="gen-step" data-gen-step="3">
-              <span class="gen-step-num mono-num">03</span>
-              <span class="gen-step-label">Визуальная режиссура</span>
-            </div>
-            <div class="gen-step" data-gen-step="4">
-              <span class="gen-step-num mono-num">04</span>
-              <span class="gen-step-label">Единая озвучка</span>
-            </div>
-          </div>
-
-          <div class="gen-cancel-row">
-            <button type="button" class="btn-outline-sm" id="btnCancelGeneration">Отменить</button>
           </div>
         </div>
       </div>
 
-      <!-- Готовый учебный пакет (ЧИСТАЯ ШАПКА БЕЗ МОДЕЛЕЙ И ТОКЕНОВ!) -->
-      <div class="results-content-wrap hidden" id="resultsContentWrap">
-        <div class="stage-header">
-          <div class="stage-title-col">
-            <h2 id="sec2-title">Учебный пакет</h2>
-            <!-- Только понятные студенту мета-чипы объёма (никаких ID моделей и токенов!) -->
-            <div class="stage-summary-pills" id="packageSummaryPills"></div>
-          </div>
-          <div class="stage-actions no-print">
-            <button type="button" class="btn-primary-sm" id="btnExportVideoTop">Скачать видео</button>
-            <div class="dropdown-wrap">
-              <button type="button" class="btn-outline-sm" id="btnToggleExportMenu" aria-expanded="false">
-                Скачать файлы ▾
+      <!-- 4 вкладки со скользящим GPU-индикатором (Linear) -->
+      <div class="result-tabs no-print" id="resultTabsBar" role="tablist">
+        <span class="tab-slider-pill" id="resultTabSlider" aria-hidden="true"></span>
+        <button type="button" class="result-tab active" data-tab="animation" role="tab">Видео</button>
+        <button type="button" class="result-tab" data-tab="notes" role="tab">Конспект</button>
+        <button type="button" class="result-tab" data-tab="mindmap" role="tab">Mind Map</button>
+        <button type="button" class="result-tab" data-tab="quiz" role="tab">Тест</button>
+      </div>
+
+      <!-- ВКЛАДКА 1: ЧИСТЫЙ БЕЗРАМОЧНЫЙ ВИДЕОПЛЕЕР (без верхней шапки над видео!) -->
+      <div class="result-panel active" id="tab-animation">
+        <div class="player-stage-full">
+          <div class="player-column">
+            <div class="canvas-wrapper" id="canvasWrapper" title="Клик — запуск или пауза (Пробел) · Двойной клик — на весь экран">
+              <canvas id="animationCanvas" width="1280" height="720" aria-label="Наглядный 2D-видеоурок"></canvas>
+              <!-- Живой векторный слой от ИИ-скила 05_svg_animator.md (viewBox 1280x528, y=56..584) -->
+              <div id="svgStageLayer" class="svg-stage-layer hidden" aria-hidden="true"></div>
+
+              <div class="stage-big-play" id="stageBigPlayBtn" aria-hidden="true">
+                <span class="stage-big-play-circle">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4"/></svg>
+                </span>
+              </div>
+              <div class="recording-indicator hidden" id="recordingIndicator">
+                <span>Запись видео... <strong id="recordingProgressText">0%</strong></span>
+                <button type="button" class="btn-cancel-rec" id="btnCancelVideoExport" title="Отменить">✕</button>
+              </div>
+            </div>
+
+            <!-- Крупные субтитры для мобильного экрана (масштабируются вместе с A / A+ / A++) -->
+            <div class="mobile-live-caption-bar" id="mobileLiveCaptionBar" aria-live="polite">
+              <div class="mobile-caption-text" id="mobileCaptionText">Нажмите Play для запуска видео</div>
+            </div>
+
+            <!-- Нижняя панель управления (кнопка звука перенесена прямо сюда!) -->
+            <div class="player-controls no-print">
+              <button type="button" class="btn-player-play" id="btnPlayPause" title="Воспроизвести / Пауза (Пробел)" aria-label="Воспроизвести">
+                <svg id="playIconSvg" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                <svg id="pauseIconSvg" class="hidden" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
               </button>
-              <div class="dropdown-menu hidden" id="exportDropdownMenu">
-                <button type="button" class="dropdown-item" id="btnDownloadNotes">Конспект и словарь (.DOC)</button>
-                <button type="button" class="dropdown-item" id="btnPrintPdf">Печать / PDF</button>
-                <button type="button" class="dropdown-item" id="btnDownloadMindmap">Mind Map (.PNG)</button>
-                <button type="button" class="dropdown-item" id="btnDownloadQuiz">Тест с ответами (.DOC)</button>
-                <button type="button" class="dropdown-item" id="btnDownloadSrt">Субтитры (.SRT)</button>
+              <button type="button" class="btn-player-icon" id="btnPrevScene" title="Предыдущая сцена (←)" aria-label="Предыдущая сцена">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+              </button>
+              <button type="button" class="btn-player-icon" id="btnNextScene" title="Следующая сцена (→)" aria-label="Следующая сцена">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+              </button>
+
+              <div class="timeline-wrap">
+                <div class="timeline-track-box">
+                  <input type="range" id="videoScrubber" min="0" max="1000" value="0" aria-label="Таймлайн видео" />
+                  <div class="chapter-dots-layer" id="chapterDotsLayer" aria-hidden="true"></div>
+                </div>
+                <div class="time-labels">
+                  <span id="currentTimeLabel" class="mono-num">00:00</span>
+                  <span id="sceneCounterLabel">Сцена 1 из 5</span>
+                  <span id="totalTimeLabel" class="mono-num">01:00</span>
+                </div>
               </div>
+
+              <!-- Кнопка озвучки вкл/выкл прямо в нижней панели плеера -->
+              <button type="button" class="btn-player-sound" id="btnToggleTts" title="Озвучка вкл./выкл. (клавиша M)" aria-label="Озвучка">
+                <svg id="soundOnSvg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                <svg id="soundOffSvg" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+                <span id="btnToggleTtsLabel">Звук</span>
+              </button>
+
+              <!-- Быстрый цикл A/A+/A++ на мобильном (<680px) -->
+              <button type="button" class="btn-player-icon btn-mobile-text-cycle" id="btnMobileTextCycle" title="Размер текста и субтитров" aria-label="Размер субтитров">A+</button>
+
+              <select id="playbackSpeedSelect" class="speed-select" aria-label="Скорость воспроизведения">
+                <option value="0.75">0.75×</option>
+                <option value="1" selected>1.0×</option>
+                <option value="1.25">1.25×</option>
+                <option value="1.5">1.5×</option>
+              </select>
+              <button type="button" class="btn-player-icon" id="btnFullscreen" title="На весь экран (F)" aria-label="На весь экран">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+              </button>
             </div>
           </div>
         </div>
+      </div>
 
-        <!-- 4 вкладки результатов со скользящим GPU-индикатором (Linear × Cal.com) -->
-        <div class="result-tabs no-print" id="resultTabsBar" role="tablist">
-          <span class="tab-slider-pill" id="resultTabSlider" aria-hidden="true"></span>
-          <button type="button" class="result-tab active" data-tab="animation" role="tab">Видео</button>
-          <button type="button" class="result-tab" data-tab="notes" role="tab">Конспект</button>
-          <button type="button" class="result-tab" data-tab="mindmap" role="tab">Mind Map</button>
-          <button type="button" class="result-tab" data-tab="quiz" role="tab">Тест</button>
+      <!-- ВКЛАДКА 2: СТРУКТУРНЫЙ КОНСПЕКТ -->
+      <div class="result-panel" id="tab-notes">
+        <div class="notes-toolbar no-print">
+          <div class="view-mode-switch">
+            <button type="button" class="btn-mode btn-notes-mode active" data-notes-mode="ready">Конспект</button>
+            <button type="button" class="btn-mode btn-notes-mode" data-notes-mode="original">Оригинал</button>
+          </div>
         </div>
 
-        <!-- ВКЛАДКА 1: СВЕТЛЫЙ СТУДИЙНЫЙ ВИДЕОПЛЕЕР (без дубляжа заголовка и перекрытия на паузе!) -->
-        <div class="result-panel active" id="tab-animation">
-          <div class="player-stage-full">
-            <div class="player-column">
-              <div class="player-mode-bar no-print">
-                <!-- Интерактивные пилюли-главы (без дубляжа заголовка сцены!) -->
-                <div class="player-chapters-strip" id="playerChapterPills" role="navigation" aria-label="Главы видео"></div>
-
-                <div class="player-mode-actions">
-                  <!-- Визуальная волна активности речи для слабослышащих (Slack-inspired) -->
-                  <div class="speech-wave-badge" id="playerSpeechWave" title="Визуальный индикатор речи">
-                    <span class="sw-bar"></span>
-                    <span class="sw-bar"></span>
-                    <span class="sw-bar"></span>
-                    <span class="sw-bar"></span>
-                  </div>
-
-                  <!-- Размер субтитров прямо в плеере (M / L / XL) -->
-                  <div class="sub-scale-switch" id="subtitleScaleGroup" role="group" aria-label="Размер субтитров">
-                    <button type="button" class="btn-sub-scale active" data-sub-scale="m" title="Обычные субтитры">С</button>
-                    <button type="button" class="btn-sub-scale" data-sub-scale="l" title="Крупные субтитры">С+</button>
-                    <button type="button" class="btn-sub-scale" data-sub-scale="xl" title="Очень крупные субтитры">С++</button>
-                  </div>
-
-                  <button type="button" class="btn-chip-studio" id="btnToggleTts" title="Включить или выключить озвучку (клавиша M)">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
-                    <span id="btnToggleTtsLabel">Озвучка вкл.</span>
-                  </button>
-                </div>
+        <div class="notes-grid">
+          <div class="notes-content" id="notesContent"></div>
+          <aside class="glossary-sidebar">
+            <div class="glossary-sidebar-header">
+              <div class="glossary-head-top">
+                <h3>Словарь терминов</h3>
+                <button type="button" class="btn-outline-sm" id="btnToggleFlashcards">Карточки</button>
               </div>
-
-              <div class="canvas-wrapper" id="canvasWrapper" title="Клик — запуск или пауза (Пробел) · Двойной клик — на весь экран">
-                <canvas id="animationCanvas" width="1280" height="720" aria-label="Наглядный 2D-видеоурок"></canvas>
-                <!-- До первого старта — чистый центр, при паузе во время просмотра — аккуратно в углу, не закрывает схему! -->
-                <div class="stage-big-play" id="stageBigPlayBtn" aria-hidden="true">
-                  <span class="stage-big-play-circle">
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4"/></svg>
-                  </span>
-                </div>
-                <div class="recording-indicator hidden" id="recordingIndicator">
-                  <span>Запись видео... <strong id="recordingProgressText">0%</strong></span>
-                  <button type="button" class="btn-cancel-rec" id="btnCancelVideoExport" title="Отменить">✕</button>
-                </div>
-              </div>
-
-              <!-- Крупные субтитры для мобильного экрана -->
-              <div class="mobile-live-caption-bar" id="mobileLiveCaptionBar" aria-live="polite">
-                <div class="mobile-caption-text" id="mobileCaptionText">Нажмите Play для запуска видео</div>
-              </div>
-
-              <!-- Нижняя панель управления -->
-              <div class="player-controls no-print">
-                <button type="button" class="btn-player-play" id="btnPlayPause" title="Воспроизвести / Пауза (Пробел)" aria-label="Воспроизвести">
-                  <svg id="playIconSvg" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-                  <svg id="pauseIconSvg" class="hidden" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
-                </button>
-                <button type="button" class="btn-player-icon" id="btnPrevScene" title="Предыдущая сцена (←)" aria-label="Предыдущая часть">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
-                </button>
-                <button type="button" class="btn-player-icon" id="btnNextScene" title="Следующая сцена (→)" aria-label="Следующая часть">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
-                </button>
-
-                <div class="timeline-wrap">
-                  <div class="timeline-track-box">
-                    <input type="range" id="videoScrubber" min="0" max="1000" value="0" aria-label="Таймлайн видео" />
-                    <div class="chapter-dots-layer" id="chapterDotsLayer" aria-hidden="true"></div>
-                  </div>
-                  <div class="time-labels">
-                    <span id="currentTimeLabel" class="mono-num">00:00</span>
-                    <span id="sceneCounterLabel">Сцена 1 из 5</span>
-                    <span id="totalTimeLabel" class="mono-num">01:00</span>
-                  </div>
-                </div>
-
-                <select id="playbackSpeedSelect" class="speed-select" aria-label="Скорость воспроизведения">
-                  <option value="0.75">0.75×</option>
-                  <option value="1" selected>1.0×</option>
-                  <option value="1.25">1.25×</option>
-                  <option value="1.5">1.5×</option>
-                </select>
-                <button type="button" class="btn-player-icon" id="btnFullscreen" title="На весь экран (F)" aria-label="На весь экран">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
-                </button>
-              </div>
+              <input type="search" id="glossarySearchInput" class="form-control mt-6 no-print" placeholder="Поиск термина..." aria-label="Поиск по словарю" />
             </div>
+            <div class="flashcard-stage hidden no-print" id="flashcardStage"></div>
+            <div class="glossary-cards-container" id="glossaryCardsContainer"></div>
+          </aside>
+        </div>
+      </div>
+
+      <!-- ВКЛАДКА 3: MIND MAP НА ВСЮ ОБЛАСТЬ -->
+      <div class="result-panel" id="tab-mindmap">
+        <div class="mindmap-toolbar no-print">
+          <div>
+            <h3>Mind Map</h3>
+            <p>Перетаскивайте схему, масштабируйте или нажмите на узел для подробностей</p>
+          </div>
+          <div class="mindmap-actions">
+            <button type="button" class="btn-outline-sm" id="btnZoomOut">−</button>
+            <button type="button" class="btn-outline-sm" id="btnZoomReset">100%</button>
+            <button type="button" class="btn-outline-sm" id="btnZoomIn">+</button>
+            <button type="button" class="btn-outline-sm" id="btnDownloadSvg">SVG</button>
+            <button type="button" class="btn-primary-pill btn-sm-pill" id="btnDownloadPng">PNG</button>
           </div>
         </div>
-
-        <!-- ВКЛАДКА 2: СТРУКТУРНЫЙ КОНСПЕКТ -->
-        <div class="result-panel" id="tab-notes">
-          <div class="notes-toolbar no-print">
-            <div class="view-mode-switch">
-              <button type="button" class="btn-mode btn-notes-mode active" data-notes-mode="ready">Конспект</button>
-              <button type="button" class="btn-mode btn-notes-mode" data-notes-mode="original">Оригинал</button>
-            </div>
-          </div>
-
-          <div class="notes-grid">
-            <div class="notes-content" id="notesContent"></div>
-            <aside class="glossary-sidebar">
-              <div class="glossary-sidebar-header">
-                <div class="glossary-head-top">
-                  <h3>Словарь терминов</h3>
-                  <button type="button" class="btn-outline-sm" id="btnToggleFlashcards">Карточки</button>
-                </div>
-                <input type="search" id="glossarySearchInput" class="form-control mt-6 no-print" placeholder="Поиск термина..." aria-label="Поиск по словарю" />
-              </div>
-              <div class="flashcard-stage hidden no-print" id="flashcardStage"></div>
-              <div class="glossary-cards-container" id="glossaryCardsContainer"></div>
-            </aside>
+        <div class="mindmap-stage-full" id="mindmapStageFull">
+          <div class="mindmap-svg-container" id="mindmapContainer"></div>
+          <div class="mindmap-floating-card hidden" id="mindmapFloatingCard" role="dialog" aria-label="Подробности узла">
+            <button type="button" class="btn-close-sm mm-float-close" id="btnCloseMmCard" aria-label="Закрыть">✕</button>
+            <div id="mindmapFloatingBody"></div>
           </div>
         </div>
+      </div>
 
-        <!-- ВКЛАДКА 3: MIND MAP НА ВСЮ ОБЛАСТЬ -->
-        <div class="result-panel" id="tab-mindmap">
-          <div class="mindmap-toolbar no-print">
+      <!-- ВКЛАДКА 4: ТЕСТ -->
+      <div class="result-panel" id="tab-quiz">
+        <div class="quiz-header">
+          <div>
+            <h3>Тест по материалу (<span id="quizCountBadge">0</span> вопросов)</h3>
+            <p>Выберите ответы и нажмите «Проверить ответы» — разбор появится сразу на месте.</p>
+          </div>
+          <div class="quiz-score-box" id="quizScoreBox">Ожидает проверки</div>
+        </div>
+
+        <div class="quiz-list" id="quizList"></div>
+
+        <div class="quiz-footer no-print">
+          <button type="button" class="btn-primary-pill btn-lg-pill" id="btnCheckQuiz">Проверить ответы</button>
+          <button type="button" class="btn-outline-pill" id="btnResetQuiz">Пройти заново</button>
+        </div>
+
+        <div class="quiz-result-inline hidden" id="quizResultInline" aria-live="polite">
+          <div class="quiz-result-top">
             <div>
-              <h3>Mind Map</h3>
-              <p>Перетаскивайте схему, масштабируйте или нажмите на узел для подробностей</p>
+              <span class="step-badge">РЕЗУЛЬТАТ ТЕСТА</span>
+              <h3 id="quizInlineTitle">Результат: 0 из 0</h3>
+              <p id="quizInlineSub">Все пояснения открыты прямо в карточках вопросов выше.</p>
             </div>
-            <div class="mindmap-actions">
-              <button type="button" class="btn-outline-sm" id="btnZoomOut">−</button>
-              <button type="button" class="btn-outline-sm" id="btnZoomReset">100%</button>
-              <button type="button" class="btn-outline-sm" id="btnZoomIn">+</button>
-              <button type="button" class="btn-outline-sm" id="btnDownloadSvg">SVG</button>
-              <button type="button" class="btn-primary-sm" id="btnDownloadPng">PNG</button>
-            </div>
+            <div class="quiz-result-pct mono-num" id="quizInlinePct">0%</div>
           </div>
-          <div class="mindmap-stage-full" id="mindmapStageFull">
-            <div class="mindmap-svg-container" id="mindmapContainer"></div>
-            <div class="mindmap-floating-card hidden" id="mindmapFloatingCard" role="dialog" aria-label="Подробности узла">
-              <button type="button" class="btn-close-sm mm-float-close" id="btnCloseMmCard" aria-label="Закрыть">✕</button>
-              <div id="mindmapFloatingBody"></div>
-            </div>
-          </div>
-        </div>
-
-        <!-- ВКЛАДКА 4: ТЕСТ (ответ сразу на месте под кнопкой проверки) -->
-        <div class="result-panel" id="tab-quiz">
-          <div class="quiz-header">
-            <div>
-              <h3>Тест по материалу (<span id="quizCountBadge">0</span> вопросов)</h3>
-              <p>Выберите ответы и нажмите «Проверить ответы» — разбор появится сразу на месте.</p>
-            </div>
-            <div class="quiz-score-box" id="quizScoreBox">Ожидает проверки</div>
-          </div>
-
-          <div class="quiz-list" id="quizList"></div>
-
-          <div class="quiz-footer no-print">
-            <button type="button" class="btn-primary-xl" id="btnCheckQuiz" style="max-width:260px;">Проверить ответы</button>
-            <button type="button" class="btn-outline" id="btnResetQuiz">Пройти заново</button>
-          </div>
-
-          <div class="quiz-result-inline hidden" id="quizResultInline" aria-live="polite">
-            <div class="quiz-result-top">
-              <div>
-                <span class="step-badge">РЕЗУЛЬТАТ ТЕСТА</span>
-                <h3 id="quizInlineTitle">Результат: 0 из 0</h3>
-                <p id="quizInlineSub">Все пояснения открыты прямо в карточках вопросов выше.</p>
-              </div>
-              <div class="quiz-result-pct mono-num" id="quizInlinePct">0%</div>
-            </div>
-            <div class="quiz-result-bar-track"><div class="quiz-result-bar-fill" id="quizInlineBar"></div></div>
-            <div class="quiz-result-actions no-print">
-              <button type="button" class="btn-outline-sm hidden" id="btnQuizFilterErrors">Показать только ошибки</button>
-              <button type="button" class="btn-outline-sm" id="btnQuizScrollTop">К первому вопросу</button>
-            </div>
+          <div class="quiz-result-bar-track"><div class="quiz-result-bar-fill" id="quizInlineBar"></div></div>
+          <div class="quiz-result-actions no-print">
+            <button type="button" class="btn-outline-sm hidden" id="btnQuizFilterErrors">Показать только ошибки</button>
+            <button type="button" class="btn-outline-sm" id="btnQuizScrollTop">К первому вопросу</button>
           </div>
         </div>
       </div>
@@ -633,12 +532,12 @@
           <input type="password" id="authPasswordInput" class="form-control" placeholder="Минимум 6 символов" required minlength="6" autocomplete="current-password" />
         </div>
         <div class="auth-error-msg hidden" id="authErrorMsg"></div>
-        <button type="submit" class="btn-primary-xl mt-12" id="btnAuthSubmit">Войти</button>
+        <button type="submit" class="btn-primary-full mt-12" id="btnAuthSubmit">Войти</button>
       </form>
     </div>
   </div>
 
-  <!-- МОДАЛЬНОЕ ОКНО ТАРИФОВ И БАЛАНСА (без внутреннего технического жаргона!) -->
+  <!-- МОДАЛЬНОЕ ОКНО ТАРИФОВ И БАЛАНСА -->
   <div class="modal-backdrop hidden no-print" id="billingModal">
     <div class="modal-card modal-lg">
       <div class="sheet-grabber" aria-hidden="true"></div>
@@ -670,7 +569,7 @@
             <ul class="price-list">
               <li>158 ₸ за полный учебный пакет</li>
               <li>Генерации не сгорают</li>
-              <li>2D-анимация + единая живая озвучка</li>
+              <li>Уникальная 2D-анимация + единая озвучка</li>
             </ul>
           </div>
           <button type="button" class="btn-primary-full" data-buy-pack="session_5">Выбрать 790 ₸ (Демо +5)</button>
@@ -750,7 +649,7 @@
       </div>
       <input type="text" id="mobileAccessUrl" class="form-control mono-num" readonly />
       <div class="modal-footer mt-12">
-        <button type="button" class="btn-primary-sm" id="btnCopyMobileUrl">Копировать ссылку</button>
+        <button type="button" class="btn-primary-pill btn-sm-pill" id="btnCopyMobileUrl">Копировать ссылку</button>
         <button type="button" class="btn-outline-sm" id="btnShareMobileUrl">Поделиться</button>
       </div>
     </div>
@@ -779,7 +678,7 @@
         </div>
         <div class="kt4-comment-row mt-8">
           <input type="text" id="kt4Comment" class="form-control" placeholder="Ваш отзыв о Lecture AI..." />
-          <button type="button" class="btn-primary-sm" id="btnSubmitKt4Feedback">Отправить</button>
+          <button type="button" class="btn-primary-pill btn-sm-pill" id="btnSubmitKt4Feedback">Отправить</button>
         </div>
       </div>
       <div class="ledger-table-wrap mt-12">

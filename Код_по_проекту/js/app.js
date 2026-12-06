@@ -1,8 +1,16 @@
-// Lecture AI v2 — Main Application Controller
-// Unified Google AI Studio backend (Gemini Pro 4-Skill Pipeline + Parallel Gemini TTS) + Auth & IP Quota
+// Lecture AI v4 — Main Application Controller
+// Centered AI Composer -> Full-Canvas Studio + Slide-Over Drawer + Skill-05 SVG Player + Single-Voice TTS Backfill
 
 (function () {
   "use strict";
+
+  const TEXT_SCALES = {
+    m: { fontScale: "1", mobileCap: "0.94rem", label: "A" },
+    l: { fontScale: "1.12", mobileCap: "1.12rem", label: "A+" },
+    xl: { fontScale: "1.24", mobileCap: "1.30rem", label: "A++" },
+  };
+
+  const savedScale = localStorage.getItem("lai_v4_text_scale") || localStorage.getItem("lai_v3_sub_scale") || "m";
 
   const state = {
     user: null,
@@ -13,7 +21,7 @@
     outputLang: localStorage.getItem("lai_v2_lang") || "ru",
     deafFirstMode: localStorage.getItem("lai_v2_silent") === "1",
     reducedMotion: localStorage.getItem("lai_v3_reduced_motion") === "1" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
-    subtitleScale: localStorage.getItem("lai_v3_sub_scale") || "m",
+    textScale: TEXT_SCALES[savedScale] ? savedScale : "m",
     notesMode: "ready",
     glossaryQuery: "",
     flashcardsOpen: false,
@@ -25,8 +33,9 @@
     isRunning: false,
     abortCtrl: null,
     motionEngine: null,
-    historyOpen: false,
-    lastInputTab: "files",
+    workspaceStage: "home",
+    drawerOpen: false,
+    drawerTab: "input",
     authMode: "login",
     mmZoom: 1.0,
     mmPan: { x: 0, y: 0 },
@@ -60,6 +69,18 @@
 
   function formatNum(n) {
     return Number(n || 0).toLocaleString("ru-RU");
+  }
+
+  function decodeBase64Utf8Json(b64) {
+    if (!b64) return null;
+    try {
+      const bin = atob(b64);
+      const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+      const txt = new TextDecoder("utf-8").decode(bytes);
+      return JSON.parse(txt);
+    } catch (_) {
+      return null;
+    }
   }
 
   let toastTimer = null;
@@ -155,7 +176,107 @@
     });
   }
 
-  // ---- History Management (with explicit Back / Exit!) ----
+  // ---- Unified Workspace Stage & Slide-Over Drawer (Home <-> Generating <-> Results) ----
+  function setWorkspaceStage(stage) {
+    const next = stage === "generating" || stage === "results" ? stage : "home";
+    state.workspaceStage = next;
+    document.body.dataset.stage = next;
+    const ws = $("studioWorkspace");
+    if (ws) ws.dataset.stage = next;
+    $("generationProgressStage")?.classList.toggle("hidden", next !== "generating");
+    $("resultsContentWrap")?.classList.toggle("hidden", next !== "results");
+    $("resultsTopNav")?.classList.toggle("hidden", next !== "results");
+    if (next === "home" || next === "generating") {
+      closeDrawer();
+    }
+  }
+
+  function setDrawerTab(tab = "input") {
+    const nextTab = tab === "history" ? "history" : "input";
+    state.drawerTab = nextTab;
+    document.querySelectorAll(".drawer-tab").forEach((b) => {
+      b.classList.toggle("active", b.dataset.drawerTab === nextTab);
+    });
+    $("panel-input")?.classList.toggle("active", nextTab === "input");
+    $("panel-history")?.classList.toggle("active", nextTab === "history");
+    if (nextTab === "history") refreshHistory();
+  }
+
+  function openDrawer(tab = "input") {
+    state.drawerOpen = true;
+    setDrawerTab(tab);
+    $("studioWorkspace")?.classList.add("drawer-open");
+    $("drawerBackdrop")?.classList.remove("hidden");
+  }
+
+  function closeDrawer() {
+    state.drawerOpen = false;
+    $("studioWorkspace")?.classList.remove("drawer-open");
+    $("drawerBackdrop")?.classList.add("hidden");
+    if (state.workspaceStage === "home") {
+      setDrawerTab("input");
+    }
+  }
+
+  // ---- Unified Accessibility & Text Scale (Site + Canvas Subtitles + Mobile Caption Bar) ----
+  function applyTextScale(scaleKey) {
+    const key = TEXT_SCALES[scaleKey] ? scaleKey : "m";
+    const cfg = TEXT_SCALES[key];
+    state.textScale = key;
+    try { localStorage.setItem("lai_v4_text_scale", key); } catch (_) {}
+    document.documentElement.style.setProperty("--font-scale", cfg.fontScale);
+    document.documentElement.style.setProperty("--mobile-cap-size", cfg.mobileCap);
+    document.querySelectorAll("[data-text-scale]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.textScale === key);
+    });
+    document.querySelectorAll("[data-mobile-scale]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.mobileScale === key);
+    });
+    const cycleBtn = $("btnMobileTextCycle");
+    if (cycleBtn) cycleBtn.textContent = cfg.label;
+    if (state.motionEngine) state.motionEngine.setSubtitleScale(key);
+  }
+
+  function applyContrast(on) {
+    document.body.classList.toggle("high-contrast", Boolean(on));
+    $("btnContrast")?.classList.toggle("active", Boolean(on));
+    $("btnMobileContrast")?.classList.toggle("active", Boolean(on));
+    if (state.motionEngine) {
+      state.motionEngine.highContrast = Boolean(on);
+      state.motionEngine.renderFrame(state.motionEngine.currentTime);
+    }
+    if (state.currentPkg) renderFullWidthMindMap(state.currentPkg);
+  }
+
+  function applyReducedMotion(on, withToast = false) {
+    state.reducedMotion = Boolean(on);
+    try { localStorage.setItem("lai_v3_reduced_motion", state.reducedMotion ? "1" : "0"); } catch (_) {}
+    document.body.classList.toggle("reduced-motion", state.reducedMotion);
+    $("btnReducedMotion")?.classList.toggle("active", state.reducedMotion);
+    $("btnMobileReducedMotion")?.classList.toggle("active", state.reducedMotion);
+    if (state.motionEngine) state.motionEngine.setReducedMotion(state.reducedMotion);
+    if (withToast) {
+      showToast(
+        state.reducedMotion ? "Спокойный режим включён (декоративные анимации отключены)." : "Плавные анимации включены.",
+        "info",
+        2400
+      );
+    }
+  }
+
+  function syncSoundButtonUI() {
+    const enabled = Boolean(state.motionEngine?.ttsEnabled);
+    const hasAnyAudio = Boolean(state.motionEngine?.scenes?.some((sc) => sc.audioBuffer));
+    const active = enabled && hasAnyAudio;
+    $("soundOnSvg")?.classList.toggle("hidden", !active);
+    $("soundOffSvg")?.classList.toggle("hidden", active);
+    $("btnToggleTts")?.classList.toggle("is-muted", !active);
+    if ($("btnToggleTtsLabel")) {
+      $("btnToggleTtsLabel").textContent = active ? "Звук" : (enabled ? "Субтитры" : "Без звука");
+    }
+  }
+
+  // ---- History Management ----
   async function refreshHistory() {
     try {
       const { ok, data } = await apiJson("/api/lectures");
@@ -166,30 +287,15 @@
     renderHistoryList();
   }
 
-  function openHistoryView() {
-    state.historyOpen = true;
-    $("btnToggleHistoryView")?.classList.add("is-active");
-    $("inputTabsBar")?.classList.add("hidden");
-    document.querySelectorAll(".input-panel").forEach((p) => p.classList.remove("active"));
-    $("panel-history")?.classList.add("active");
-    refreshHistory();
-  }
-
-  function closeHistoryView() {
-    state.historyOpen = false;
-    $("btnToggleHistoryView")?.classList.remove("is-active");
-    $("inputTabsBar")?.classList.remove("hidden");
-    document.querySelectorAll(".input-panel").forEach((p) => p.classList.remove("active"));
-    document.querySelectorAll(".input-tab").forEach((t) => t.classList.toggle("active", t.dataset.inputTab === state.lastInputTab));
-    $(`panel-${state.lastInputTab}`)?.classList.add("active");
-  }
-
   function renderHistoryList() {
-    if ($("historyCountLabel")) $("historyCountLabel").textContent = String(state.history.length);
+    const countStr = String(state.history.length);
+    if ($("historyCountLabel")) $("historyCountLabel").textContent = countStr;
+    if ($("homeHistoryCount")) $("homeHistoryCount").textContent = countStr;
+    if ($("menuHistoryCount")) $("menuHistoryCount").textContent = countStr;
     const listEl = $("historyList");
     if (!listEl) return;
     if (!state.history.length) {
-      listEl.innerHTML = `<div class="history-info">Пока нет сохранённых лекций. Создайте первый учебный пакет слева.</div>`;
+      listEl.innerHTML = `<div class="history-info">Пока нет сохранённых лекций. Создайте первый учебный пакет.</div>`;
       return;
     }
     listEl.innerHTML = state.history
@@ -200,7 +306,7 @@
           <div class="history-card-title">${escapeHtml(item.courseTitle)}</div>
           <div class="history-card-meta">${escapeHtml(dt)} · ${escapeHtml((item.outputLang || "ru").toUpperCase())}</div>
           <div class="history-card-actions">
-            <button type="button" class="btn-primary-sm" data-open-lec="${escapeHtml(item.id)}" style="height:28px;font-size:0.75rem;padding:0 10px;">Открыть</button>
+            <button type="button" class="btn-primary-pill btn-sm-pill" data-open-lec="${escapeHtml(item.id)}" style="height:28px;font-size:0.75rem;padding:0 12px;">Открыть</button>
             <button type="button" class="btn-outline-sm" data-del-lec="${escapeHtml(item.id)}" style="height:28px;font-size:0.75rem;">Удалить</button>
           </div>
         </div>`;
@@ -215,7 +321,7 @@
           showToast("Не удалось открыть лекцию.", "error");
           return;
         }
-        closeHistoryView();
+        closeDrawer();
         await displayPackageWithAudio(data.lecture, true);
         showToast("Лекция открыта из истории (0 кредитов).", "success");
       });
@@ -232,13 +338,12 @@
 
   // ---- Progress Screen Helpers ----
   function setGenProgress(pct, title, sub, activeStep) {
-    $("emptyStateStage")?.classList.add("hidden");
-    $("resultsContentWrap")?.classList.add("hidden");
-    $("generationProgressStage")?.classList.remove("hidden");
+    setWorkspaceStage("generating");
 
     if ($("genPercentValue")) $("genPercentValue").textContent = `${Math.round(pct)}%`;
     if ($("genProgressBarFill")) $("genProgressBarFill").style.width = `${Math.round(pct)}%`;
     if ($("genProgressAria")) $("genProgressAria").setAttribute("aria-valuenow", String(Math.round(pct)));
+    if ($("genEtaLabel")) $("genEtaLabel").textContent = pct >= 100 ? "Готово" : `Шаг ${activeStep} из 4`;
     if (title && $("genStageTitle")) $("genStageTitle").textContent = title;
     if (sub && $("genStageSub")) $("genStageSub").textContent = sub;
 
@@ -249,7 +354,7 @@
     });
   }
 
-  // ---- Main Generation Pipeline (Server 4-Skill Gemini Pro + Full Parallel Gemini TTS) ----
+  // ---- Main Generation Pipeline (5-Skill DHH Pipeline + Skill-05 SVG + Single-Voice TTS Backfill) ----
   async function runGeneration() {
     if (state.isRunning) return;
     const courseTitle = ($("courseTitleInput")?.value || "").trim();
@@ -261,28 +366,27 @@
       return;
     }
 
-    if (state.historyOpen) closeHistoryView();
+    closeDrawer();
     state.isRunning = true;
     state.abortCtrl = new AbortController();
     const runBtn = $("btnRunPipeline");
-    if (runBtn) {
-      runBtn.disabled = true;
-      runBtn.textContent = "Создаём учебный пакет...";
-    }
+    const runBtnLabel = runBtn?.querySelector("span");
+    if (runBtn) runBtn.disabled = true;
+    if (runBtnLabel) runBtnLabel.textContent = "Создаём...";
 
     let progressTick = null;
     try {
       let curPct = 8;
-      setGenProgress(curPct, "Анализируем презентацию и извлекаем термины...", "Скил 1 выделяет структуру и точные определения, затем параллельно запускаются конспект, Mind Map, видео и тест.", 1);
+      setGenProgress(curPct, "Анализируем материалы и термины...", "Скил 1 выделяет структуру и понятные DHH-определения, затем собираются конспект, Mind Map, 2D-сцены и тест.", 1);
 
       progressTick = setInterval(() => {
-        curPct = Math.min(64, curPct + 4);
-        const step = curPct < 28 ? 1 : curPct < 48 ? 2 : 3;
+        curPct = Math.min(68, curPct + 4);
+        const step = curPct < 24 ? 1 : curPct < 46 ? 2 : 3;
         const msg = step === 1
           ? "Анализируем материалы и термины..."
           : step === 2
             ? "Создаём структурный конспект, Mind Map и тест..."
-            : "Режиссируем сцены Motion Graphics 2D-видео...";
+            : "Пишем DHH-сценарий и рисуем уникальные SVG-сцены...";
         setGenProgress(curPct, msg, null, step);
       }, 950);
 
@@ -299,9 +403,7 @@
       clearInterval(progressTick);
 
       if (!ok) {
-        $("generationProgressStage")?.classList.add("hidden");
-        if (!state.currentPkg) $("emptyStateStage")?.classList.remove("hidden");
-        else $("resultsContentWrap")?.classList.remove("hidden");
+        setWorkspaceStage(state.currentPkg ? "results" : "home");
 
         if (status === 402 && data.loginRequired) {
           showToast(data.error || "Бесплатный лимит исчерпан. Войдите в аккаунт.", "error", 5000);
@@ -317,7 +419,6 @@
         return;
       }
 
-      // Sync updated quota immediately
       if (data.quota) {
         if (data.quota.authenticated && state.user) {
           state.user.credits = data.quota.credits;
@@ -337,28 +438,83 @@
       } else {
         showToast(`Сбой сети: ${err.message || err}`, "error");
       }
-      $("generationProgressStage")?.classList.add("hidden");
-      if (state.currentPkg) $("resultsContentWrap")?.classList.remove("hidden");
-      else $("emptyStateStage")?.classList.remove("hidden");
+      setWorkspaceStage(state.currentPkg ? "results" : "home");
     } finally {
       state.isRunning = false;
-      if (runBtn) {
-        runBtn.disabled = false;
-        runBtn.textContent = "Создать учебный пакет";
+      if (runBtn) runBtn.disabled = false;
+      if (runBtnLabel) runBtnLabel.textContent = "Создать";
+    }
+  }
+
+  async function backfillMissingSceneAudio(scenes, lang, preferredProvider) {
+    const missing = scenes
+      .map((_, idx) => idx)
+      .filter((idx) => !state.motionEngine.scenes[idx]?.audioBuffer);
+    if (!missing.length) return 0;
+
+    setGenProgress(
+      88,
+      "Завершаем единую озвучку всех сцен...",
+      "Проверяем и догружаем аудио для каждой сцены, чтобы звук гарантированно шёл с 00:00.",
+      4
+    );
+
+    let recovered = 0;
+    const providerLock = preferredProvider === undefined ? "edge_neural" : preferredProvider;
+    for (const idx of missing) {
+      const sc = scenes[idx];
+      const text = sc.narration || (sc.beats || []).join(" ");
+      try {
+        const res = await fetch("/api/tts", {
+          method: "POST",
+          credentials: "same-origin",
+          signal: state.abortCtrl?.signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text,
+            beats: sc.beats || [],
+            lang,
+            provider: providerLock,
+          }),
+        });
+        if (!res.ok) continue;
+        const buf = await res.arrayBuffer();
+        const timingsObj = decodeBase64Utf8Json(res.headers.get("X-TTS-Timings"));
+        const prov = res.headers.get("X-TTS-Provider") || providerLock;
+        const okLoaded = await state.motionEngine.loadSingleSceneAudio(idx, buf, {
+          provider: prov,
+          beats: Array.isArray(timingsObj?.beats) ? timingsObj.beats : null,
+        });
+        if (okLoaded) recovered++;
+      } catch (err) {
+        if (err?.name === "AbortError") throw err;
+        console.warn("TTS single backfill failed for scene", idx, err);
       }
     }
+    return recovered;
   }
 
   async function displayPackageWithAudio(pkg, fromHistory = false) {
     state.currentPkg = pkg;
     const scenes = Array.isArray(pkg.scenes) ? pkg.scenes : [];
+    const lang = pkg.outputLang || state.outputLang || "ru";
 
-    // Full Parallel TTS Batch BEFORE unlocking the player -> ZERO mid-video pauses!
+    // Hydrate composer drawer inputs when opening from History so user can edit & regenerate immediately
+    if (fromHistory) {
+      if ($("courseTitleInput")) $("courseTitleInput").value = pkg.courseTitle || "";
+      if ($("lectureTextInput") && pkg.originalText) $("lectureTextInput").value = pkg.originalText;
+      state.outputLang = lang;
+      document.querySelectorAll("#outputLangSwitch .btn-lang").forEach((b) => {
+        b.classList.toggle("active", b.dataset.lang === lang);
+      });
+    }
+
+    // Full Single-Voice TTS Batch + Client Backfill BEFORE unlocking player -> 100% sound from 00:00!
     if (!state.deafFirstMode && scenes.length) {
       setGenProgress(
-        fromHistory ? 45 : 74,
-        "Озвучиваем все сцены параллельно...",
-        "Видео откроется сразу со 100% готовым звуком — без остановок во время просмотра.",
+        fromHistory ? 48 : 74,
+        "Озвучиваем все сцены единым голосом...",
+        "Видео откроется сразу со 100% готовым звуком с первой секунды — без смены голоса и пауз.",
         4
       );
       try {
@@ -369,21 +525,20 @@
         const { ok, data } = await apiJson("/api/tts/batch", {
           method: "POST",
           signal: state.abortCtrl?.signal,
-          body: JSON.stringify({ scenes: ttsPayload, lang: pkg.outputLang || state.outputLang }),
+          body: JSON.stringify({ scenes: ttsPayload, lang }),
         });
+        state.motionEngine.setScenes(scenes, pkg.courseTitle);
         if (ok && Array.isArray(data.scenes)) {
-          if (data.ttsTokens && pkg.meta) {
-            pkg.meta.ttsTokens = (pkg.meta.ttsTokens || 0) + Number(data.ttsTokens || 0);
-          }
-          state.motionEngine.setScenes(scenes, pkg.courseTitle);
-          state.motionEngine.setTtsEnabled(true);
-          const loaded = await state.motionEngine.loadBatchAudio(data.scenes);
-          if ($("btnToggleTtsLabel")) {
-            $("btnToggleTtsLabel").textContent = loaded.loadedCount > 0 ? "Озвучка вкл." : "Только субтитры";
-          }
+          await state.motionEngine.loadBatchAudio(data.scenes);
+          const firstProv = (data.scenes.find((s) => s && s.ok && s.provider)?.provider || "");
+          const lockProv = firstProv.startsWith("gemini") ? "" : "edge_neural";
+          await backfillMissingSceneAudio(scenes, lang, lockProv);
+          const hasAnyAudio = state.motionEngine.scenes.some((sc) => sc.audioBuffer);
+          state.motionEngine.setTtsEnabled(hasAnyAudio);
         } else {
-          state.motionEngine.setScenes(scenes, pkg.courseTitle);
-          state.motionEngine.setTtsEnabled(false);
+          await backfillMissingSceneAudio(scenes, lang, "edge_neural");
+          const hasAnyAudio = state.motionEngine.scenes.some((sc) => sc.audioBuffer);
+          state.motionEngine.setTtsEnabled(hasAnyAudio);
         }
       } catch (err) {
         if (err?.name === "AbortError") throw err;
@@ -394,66 +549,22 @@
     } else {
       state.motionEngine.setScenes(scenes, pkg.courseTitle);
       state.motionEngine.setTtsEnabled(false);
-      if ($("btnToggleTtsLabel")) $("btnToggleTtsLabel").textContent = "Озвучка выкл.";
     }
 
+    syncSoundButtonUI();
     setGenProgress(100, "Готово!", "Открываем учебный пакет...", 4);
     renderPackageUI(pkg);
-    $("generationProgressStage")?.classList.add("hidden");
-    $("emptyStateStage")?.classList.add("hidden");
-    $("resultsContentWrap")?.classList.remove("hidden");
+    setWorkspaceStage("results");
   }
 
-  // ---- Render Complete Package (Clean Student-Facing Header — ZERO model IDs or token noise!) ----
+  // ---- Render Complete Package (Spotless Full-Canvas Header — ZERO pills or technical noise!) ----
   function renderPackageUI(pkg) {
     if ($("sec2-title")) $("sec2-title").textContent = pkg.courseTitle || "Учебный пакет";
-
-    const pillsEl = $("packageSummaryPills");
-    if (pillsEl) {
-      const scCount = (pkg.scenes || []).length;
-      const totSec = Math.round(state.motionEngine?.totalDuration || 0);
-      const durStr = totSec > 0 ? formatTime(totSec) : "";
-      const termCount = (pkg.glossary || []).length;
-      const quizCount = (pkg.quiz || []).length;
-      const pills = [];
-      if (scCount) {
-        pills.push(`<span class="summary-pill"><span class="summary-pill-dot is-burg"></span>${scCount} сцен${durStr ? ` · ${durStr}` : ""}</span>`);
-      }
-      if (termCount) {
-        pills.push(`<span class="summary-pill"><span class="summary-pill-dot"></span>${termCount} терминов</span>`);
-      }
-      if (quizCount) {
-        pills.push(`<span class="summary-pill"><span class="summary-pill-dot is-amber"></span>${quizCount} вопросов</span>`);
-      }
-      pillsEl.innerHTML = pills.join("");
-    }
-
-    renderPlayerChapterPills();
     renderChapterDots();
     renderNotesAndGlossary(pkg);
     renderFullWidthMindMap(pkg);
     renderQuiz(pkg);
     updateResultTabSlider();
-  }
-
-  function renderPlayerChapterPills() {
-    const strip = $("playerChapterPills");
-    if (!strip || !state.motionEngine) return;
-    const marks = state.motionEngine.getChapterMarks();
-    strip.innerHTML = marks
-      .map(
-        (m, i) => `
-        <button type="button" class="chapter-pill-btn ${i === 0 ? "active" : ""}" data-ch-idx="${i}" title="${escapeHtml(m.title)}">
-          <span class="mono-num">0${i + 1}</span>
-          <span>${escapeHtml(m.title.slice(0, 22))}${m.title.length > 22 ? "…" : ""}</span>
-        </button>`
-      )
-      .join("");
-    strip.querySelectorAll(".chapter-pill-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.motionEngine.jumpToScene(Number(btn.dataset.chIdx) || 0);
-      });
-    });
   }
 
   function updateResultTabSlider() {
@@ -462,16 +573,6 @@
     if (!slider || !tabs.length) return;
     const activeIdx = Math.max(0, tabs.findIndex((t) => t.classList.contains("active")));
     slider.style.transform = `translateX(${activeIdx * 100}%)`;
-  }
-
-  function syncSpeechWaveform() {
-    const wave = $("playerSpeechWave");
-    if (!wave || !state.motionEngine) return;
-    const info = state.motionEngine.getSceneAtTime(state.motionEngine.currentTime);
-    const hasAudio = Boolean(info.scene?.audioBuffer);
-    const speaking = state.motionEngine.isPlaying && state.motionEngine.ttsEnabled && hasAudio;
-    wave.classList.toggle("is-speaking", speaking);
-    wave.title = speaking ? "Идёт озвучка сцены" : (state.motionEngine.ttsEnabled ? "Озвучка на паузе" : "Режим без звука (только субтитры)");
   }
 
   function renderChapterDots() {
@@ -644,7 +745,7 @@
       </div>
       <div class="flashcard-controls">
         <button type="button" class="btn-outline-sm" id="btnFcPrev">←</button>
-        <button type="button" class="btn-primary-sm" id="btnFcFlip" style="height:32px;">${flip ? "Термин" : "Ответ"}</button>
+        <button type="button" class="btn-primary-pill btn-sm-pill" id="btnFcFlip" style="height:32px;">${flip ? "Термин" : "Ответ"}</button>
         <button type="button" class="btn-outline-sm" id="btnFcNext">→</button>
       </div>`;
 
@@ -1155,16 +1256,13 @@
 
   // ---- Init All Event Bindings ----
   function initApp() {
-    // Initialize Motion Graphics 2D Engine v3
+    // Initialize Skill-SVG + Canvas Motion Graphics Engine v4
     const canvas = $("animationCanvas");
-    state.motionEngine = new window.LectureMotionEngine(canvas);
-    state.motionEngine.setReducedMotion(state.reducedMotion);
-    state.motionEngine.setSubtitleScale(state.subtitleScale);
-    document.body.classList.toggle("reduced-motion", state.reducedMotion);
-    $("btnReducedMotion")?.classList.toggle("active", state.reducedMotion);
-    document.querySelectorAll("#subtitleScaleGroup .btn-sub-scale").forEach((b) => {
-      b.classList.toggle("active", b.dataset.subScale === state.subtitleScale);
-    });
+    const svgLayer = $("svgStageLayer");
+    state.motionEngine = new window.LectureMotionEngine(canvas, svgLayer);
+    applyReducedMotion(state.reducedMotion, false);
+    applyTextScale(state.textScale);
+    setWorkspaceStage("home");
 
     state.motionEngine.onPlayStateChange = (playing, hasStarted) => {
       $("playIconSvg")?.classList.toggle("hidden", playing);
@@ -1172,23 +1270,17 @@
       const bigBtn = $("stageBigPlayBtn");
       if (bigBtn) {
         bigBtn.classList.toggle("hidden", playing);
-        // Once paused mid-video, dock Play badge neatly to top-right corner so diagram stays 100% visible!
         bigBtn.classList.toggle("is-paused-corner", !playing && Boolean(hasStarted));
       }
       $("btnPlayPause")?.setAttribute("aria-label", playing ? "Пауза" : "Воспроизвести");
-      syncSpeechWaveform();
     };
 
     state.motionEngine.onTimeUpdate = (cur, tot, sceneIdx, totalScenes) => {
       if ($("currentTimeLabel")) $("currentTimeLabel").textContent = formatTime(cur);
       if ($("totalTimeLabel")) $("totalTimeLabel").textContent = formatTime(tot);
       if ($("sceneCounterLabel")) $("sceneCounterLabel").textContent = `Сцена ${sceneIdx + 1} из ${totalScenes}`;
-      document.querySelectorAll("#playerChapterPills .chapter-pill-btn").forEach((btn) => {
-        btn.classList.toggle("active", Number(btn.dataset.chIdx) === sceneIdx);
-      });
       const scrubber = $("videoScrubber");
       if (scrubber && tot > 0) scrubber.value = String(Math.round((cur / tot) * 1000));
-      syncSpeechWaveform();
     };
 
     state.motionEngine.onActiveCaptionChange = (beat) => {
@@ -1204,7 +1296,7 @@
       }
     };
 
-    // Player controls + Subtitle size (M/L/XL) + Keyboard shortcuts
+    // Player controls + Keyboard shortcuts
     $("btnPlayPause")?.addEventListener("click", () => state.motionEngine.togglePlay());
     $("canvasWrapper")?.addEventListener("click", () => state.motionEngine.togglePlay());
     $("canvasWrapper")?.addEventListener("dblclick", () => {
@@ -1235,24 +1327,19 @@
     $("btnToggleTts")?.addEventListener("click", () => {
       const next = !state.motionEngine.ttsEnabled;
       state.motionEngine.setTtsEnabled(next);
-      if ($("btnToggleTtsLabel")) $("btnToggleTtsLabel").textContent = next ? "Озвучка вкл." : "Озвучка выкл.";
-      syncSpeechWaveform();
+      syncSoundButtonUI();
     });
-    document.querySelectorAll("#subtitleScaleGroup .btn-sub-scale").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const sc = btn.dataset.subScale || "m";
-        state.subtitleScale = sc;
-        localStorage.setItem("lai_v3_sub_scale", sc);
-        document.querySelectorAll("#subtitleScaleGroup .btn-sub-scale").forEach((b) => b.classList.toggle("active", b === btn));
-        state.motionEngine.setSubtitleScale(sc);
-      });
+    $("btnMobileTextCycle")?.addEventListener("click", () => {
+      const order = ["m", "l", "xl"];
+      const next = order[(order.indexOf(state.textScale) + 1) % order.length];
+      applyTextScale(next);
     });
 
     // Keyboard shortcuts when Video tab is visible
     document.addEventListener("keydown", (e) => {
       const tag = (e.target?.tagName || "").toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select") return;
-      const animActive = $("tab-animation")?.classList.contains("active") && !$("resultsContentWrap")?.classList.contains("hidden");
+      const animActive = $("tab-animation")?.classList.contains("active") && state.workspaceStage === "results" && !state.drawerOpen;
       if (!animActive || !state.motionEngine?.scenes?.length) return;
       if (e.code === "Space") {
         e.preventDefault();
@@ -1270,7 +1357,7 @@
       }
     });
 
-    // Video export
+    // Video export (with Safari mp4 / Chrome webm extension)
     $("btnExportVideoTop")?.addEventListener("click", async () => {
       if (!state.motionEngine?.scenes?.length) return;
       $("recordingIndicator")?.classList.remove("hidden");
@@ -1278,7 +1365,10 @@
         const blob = await state.motionEngine.exportVideo((p) => {
           if ($("recordingProgressText")) $("recordingProgressText").textContent = `${p}%`;
         });
-        if (blob) downloadBlob(blob, `${(state.currentPkg?.courseTitle || "lecture").slice(0, 36)}.webm`);
+        if (blob) {
+          const ext = blob.exportExt || "webm";
+          downloadBlob(blob, `${(state.currentPkg?.courseTitle || "lecture").slice(0, 36)}.${ext}`);
+        }
       } catch (err) {
         showToast(err.message || "Не удалось записать видео.", "error");
       } finally {
@@ -1287,62 +1377,82 @@
     });
     $("btnCancelVideoExport")?.addEventListener("click", () => state.motionEngine.cancelExport());
 
-    // Sidebar toggle, Onboarding, New Lecture
-    $("btnToggleSidebar")?.addEventListener("click", () => $("studioWorkspace")?.classList.toggle("sidebar-collapsed"));
-    $("btnHideOnboarding")?.addEventListener("click", () => $("onboardingStrip")?.classList.add("hidden"));
+    // Navigation: Brand Home, Slide-Over Drawer (Материалы / История), New Lecture
+    $("brandHomeLink")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      state.motionEngine?.pause();
+      setWorkspaceStage("home");
+    });
+    $("btnToggleSidebar")?.addEventListener("click", () => {
+      if (state.drawerOpen) closeDrawer();
+      else openDrawer("input");
+    });
+    $("btnCloseDrawer")?.addEventListener("click", closeDrawer);
+    $("drawerBackdrop")?.addEventListener("click", closeDrawer);
+    document.querySelectorAll(".drawer-tab").forEach((tab) => {
+      tab.addEventListener("click", () => setDrawerTab(tab.dataset.drawerTab || "input"));
+    });
+    $("btnHomeOpenHistory")?.addEventListener("click", () => openDrawer("history"));
+    $("btnMenuOpenHistory")?.addEventListener("click", () => openDrawer("history"));
+
     $("btnNewLecture")?.addEventListener("click", () => {
-      state.motionEngine.pause();
+      state.motionEngine?.pause();
       state.currentPkg = null;
       if ($("courseTitleInput")) $("courseTitleInput").value = "";
       if ($("lectureTextInput")) $("lectureTextInput").value = "";
       if ($("glossaryInput")) $("glossaryInput").value = "";
       if ($("uploadedFilesList")) $("uploadedFilesList").innerHTML = "";
-      $("resultsContentWrap")?.classList.add("hidden");
-      $("generationProgressStage")?.classList.add("hidden");
-      $("emptyStateStage")?.classList.remove("hidden");
-      if (state.historyOpen) closeHistoryView();
+      $("composerGlossaryBox")?.classList.add("hidden");
+      $("btnToggleGlossaryBox")?.classList.remove("is-active");
+      setWorkspaceStage("home");
       showToast("Готово к новой лекции.", "info");
     });
 
-    // Accessibility controls
-    const setFont = (scale, activeId) => {
-      document.documentElement.style.setProperty("--font-scale", String(scale));
-      ["btnFontNormal", "btnFontLarge", "btnFontXLarge"].forEach((id) => $(id)?.classList.toggle("active", id === activeId));
-    };
-    $("btnFontNormal")?.addEventListener("click", () => setFont(1, "btnFontNormal"));
-    $("btnFontLarge")?.addEventListener("click", () => setFont(1.12, "btnFontLarge"));
-    $("btnFontXLarge")?.addEventListener("click", () => setFont(1.24, "btnFontXLarge"));
-    $("btnContrast")?.addEventListener("click", () => {
-      const on = document.body.classList.toggle("high-contrast");
-      $("btnContrast")?.classList.toggle("active", on);
-      if (state.motionEngine) {
-        state.motionEngine.highContrast = on;
-        state.motionEngine.renderFrame(state.motionEngine.currentTime);
-      }
-      if (state.currentPkg) renderFullWidthMindMap(state.currentPkg);
+    // Unified Accessibility Controls (Desktop Topbar + Mobile Menu)
+    document.querySelectorAll("[data-text-scale]").forEach((btn) => {
+      btn.addEventListener("click", () => applyTextScale(btn.dataset.textScale));
     });
-    $("btnReducedMotion")?.addEventListener("click", () => {
-      state.reducedMotion = !state.reducedMotion;
-      localStorage.setItem("lai_v3_reduced_motion", state.reducedMotion ? "1" : "0");
-      document.body.classList.toggle("reduced-motion", state.reducedMotion);
-      $("btnReducedMotion")?.classList.toggle("active", state.reducedMotion);
-      if (state.motionEngine) state.motionEngine.setReducedMotion(state.reducedMotion);
-      showToast(state.reducedMotion ? "Спокойный режим включён (декоративные анимации отключены)." : "Плавные анимации включены.", "info", 2400);
-    });
-
-    // Input tabs & History toggle with explicit exit!
-    document.querySelectorAll(".input-tab").forEach((tab) => {
-      tab.addEventListener("click", () => {
-        state.lastInputTab = tab.dataset.inputTab;
-        closeHistoryView();
+    document.querySelectorAll("[data-mobile-scale]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        applyTextScale(btn.dataset.mobileScale);
       });
     });
-    $("btnToggleHistoryView")?.addEventListener("click", () => {
-      if (state.historyOpen) closeHistoryView();
-      else openHistoryView();
+    document.querySelector(".mobile-menu-a11y")?.addEventListener("click", (e) => e.stopPropagation());
+
+    const toggleContrast = () => applyContrast(!document.body.classList.contains("high-contrast"));
+    $("btnContrast")?.addEventListener("click", toggleContrast);
+    $("btnMobileContrast")?.addEventListener("click", (e) => { e.stopPropagation(); toggleContrast(); });
+
+    const toggleReduced = () => applyReducedMotion(!state.reducedMotion, true);
+    $("btnReducedMotion")?.addEventListener("click", toggleReduced);
+    $("btnMobileReducedMotion")?.addEventListener("click", (e) => { e.stopPropagation(); toggleReduced(); });
+
+    // Composer inline toggles: Live Speech Ribbon & Glossary Box
+    $("btnToggleLiveRibbon")?.addEventListener("click", () => {
+      const box = $("liveCaptureRibbon");
+      if (!box) return;
+      const willShow = box.classList.contains("hidden");
+      box.classList.toggle("hidden", !willShow);
+      $("btnToggleLiveRibbon")?.classList.toggle("is-active", willShow);
+      $("btnToggleLiveRibbon")?.setAttribute("aria-expanded", String(willShow));
+      if (!willShow && state.liveRecording) state.liveRec?.stop();
     });
-    $("btnCloseHistoryView")?.addEventListener("click", closeHistoryView);
-    $("btnCloseHistoryX")?.addEventListener("click", closeHistoryView);
+    $("btnCloseLiveRibbon")?.addEventListener("click", () => {
+      if (state.liveRecording) state.liveRec?.stop();
+      $("liveCaptureRibbon")?.classList.add("hidden");
+      $("btnToggleLiveRibbon")?.classList.remove("is-active");
+      $("btnToggleLiveRibbon")?.setAttribute("aria-expanded", "false");
+    });
+    $("btnToggleGlossaryBox")?.addEventListener("click", () => {
+      const box = $("composerGlossaryBox");
+      if (!box) return;
+      const willShow = box.classList.contains("hidden");
+      box.classList.toggle("hidden", !willShow);
+      $("btnToggleGlossaryBox")?.classList.toggle("is-active", willShow);
+      $("btnToggleGlossaryBox")?.setAttribute("aria-expanded", String(willShow));
+      if (willShow) $("glossaryInput")?.focus();
+    });
 
     // Language switch & silent checkbox
     document.querySelectorAll("#outputLangSwitch .btn-lang").forEach((btn) => {
@@ -1366,14 +1476,19 @@
     $("btnRunPipeline")?.addEventListener("click", runGeneration);
     $("btnCancelGeneration")?.addEventListener("click", () => state.abortCtrl?.abort());
 
-    // File upload
+    // File upload (drag-and-drop on entire composer card; click ONLY via #btnSelectFiles!)
     const dz = $("dropzone");
     const fi = $("fileInput");
     $("btnSelectFiles")?.addEventListener("click", (e) => { e.stopPropagation(); fi?.click(); });
-    dz?.addEventListener("click", () => fi?.click());
     dz?.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("dragover"); });
-    dz?.addEventListener("dragleave", () => dz.classList.remove("dragover"));
-    dz?.addEventListener("drop", (e) => { e.preventDefault(); dz.classList.remove("dragover"); handleFilesUpload(e.dataTransfer.files); });
+    dz?.addEventListener("dragleave", (e) => {
+      if (e.target === dz) dz.classList.remove("dragover");
+    });
+    dz?.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dz.classList.remove("dragover");
+      if (e.dataTransfer?.files?.length) handleFilesUpload(e.dataTransfer.files);
+    });
     fi?.addEventListener("change", (e) => { handleFilesUpload(e.target.files); fi.value = ""; });
 
     // Result tabs (with Linear GPU sliding indicator)
@@ -1512,10 +1627,9 @@
       });
     });
 
-    // Presets modal
+    // Presets modal & Home Quick-Start Pills
     const openPresets = () => $("presetsModal")?.classList.remove("hidden");
     $("btnOpenPresetsModal")?.addEventListener("click", openPresets);
-    $("btnEmptyTryPreset")?.addEventListener("click", openPresets);
     $("btnClosePresetsModal")?.addEventListener("click", closeAllModals);
     document.querySelectorAll("[data-preset-key]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1523,13 +1637,18 @@
         const p = window.LECTURE_PRESETS?.[key];
         if (!p) return;
         closeAllModals();
-        if (state.historyOpen) closeHistoryView();
+        closeDrawer();
         $("courseTitleInput").value = p.courseTitle || "";
         $("lectureTextInput").value = p.lectureText || "";
         $("glossaryInput").value = p.glossaryText || "";
         if (key === "kz") {
           state.outputLang = "kk";
+          localStorage.setItem("lai_v2_lang", "kk");
           document.querySelectorAll("#outputLangSwitch .btn-lang").forEach((b) => b.classList.toggle("active", b.dataset.lang === "kk"));
+        } else if (state.outputLang === "kk") {
+          state.outputLang = "ru";
+          localStorage.setItem("lai_v2_lang", "ru");
+          document.querySelectorAll("#outputLangSwitch .btn-lang").forEach((b) => b.classList.toggle("active", b.dataset.lang === "ru"));
         }
         runGeneration();
       });
@@ -1601,7 +1720,6 @@
       $("btnStartLive").classList.add("recording");
       $("liveRecDot")?.classList.add("active");
       $("vadStatus").textContent = "Идёт запись...";
-      $("btnResetLive")?.classList.remove("hidden");
 
       let finalTxt = "";
       rec.onresult = (ev) => {
@@ -1627,16 +1745,13 @@
       };
       rec.start();
     });
-    $("btnResetLive")?.addEventListener("click", () => {
-      $("liveCaptionsScreen").innerHTML = `<div class="live-placeholder">Нажмите «Начать запись» во время лекции...</div>`;
-    });
 
-    // Close modals on backdrop click or Escape
+    // Close modals & drawer on backdrop click or Escape
     document.querySelectorAll(".modal-backdrop").forEach((m) => {
       m.addEventListener("click", (e) => { if (e.target === m) closeAllModals(); });
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") { closeAllModals(); closeTermPopover(); }
+      if (e.key === "Escape") { closeAllModals(); closeTermPopover(); closeDrawer(); }
     });
 
     // Handle Google OAuth return notices

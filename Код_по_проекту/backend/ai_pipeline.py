@@ -4,6 +4,7 @@ import json
 import os
 import re
 import time
+import xml.etree.ElementTree as ET
 
 from .config import (
     GEMINI_API_KEY,
@@ -132,8 +133,8 @@ async def _discover_available_models(session):
     return None
 
 
-async def _resolve_model_candidates(session):
-    """Builds a balanced Pro -> Flash -> Flash-Lite chain from live models so Free Tier keys never stall."""
+async def _resolve_model_candidates(session, fast_only=False):
+    """Builds a balanced Pro -> Flash -> Flash-Lite chain (or Flash-only for fast Stage-3 SVG generation)."""
     avail = await _discover_available_models(session)
 
     def _is_text_llm(mid):
@@ -157,22 +158,19 @@ async def _resolve_model_candidates(session):
         avail_set = set(avail)
         text_models = [m for m in avail if _is_text_llm(m)]
 
-        # 1. Primary configured Pro model (if available)
-        if GEMINI_PRO_MODEL in avail_set:
-            chosen.append(GEMINI_PRO_MODEL)
-        # 2. Best alternative Pro model (at most 1 extra Pro so we don't burn time if Free Tier has 0 Pro quota)
-        for m in text_models:
-            if ("pro" in m.lower() or "carbon" in m.lower()) and m not in chosen:
-                chosen.append(m)
-                break
-        # 3. Best Flash models (newest first: 3.x -> 2.5 -> 2.0) — work great on Free Tier!
+        if not fast_only:
+            if GEMINI_PRO_MODEL in avail_set:
+                chosen.append(GEMINI_PRO_MODEL)
+            for m in text_models:
+                if ("pro" in m.lower() or "carbon" in m.lower()) and m not in chosen:
+                    chosen.append(m)
+                    break
         flash_models = sorted(
             [m for m in text_models if "flash" in m.lower() and "lite" not in m.lower() and m not in chosen],
             reverse=True,
         )
         for m in flash_models[:3]:
             chosen.append(m)
-        # 4. Flash-Lite fallback (highest Free Tier RPM/RPD!)
         lite_models = sorted(
             [m for m in text_models if "lite" in m.lower() and m not in chosen],
             reverse=True,
@@ -180,17 +178,22 @@ async def _resolve_model_candidates(session):
         for m in lite_models[:2]:
             chosen.append(m)
     else:
-        for m in [GEMINI_PRO_MODEL] + list(GEMINI_FALLBACK_MODELS):
+        pool = list(GEMINI_FALLBACK_MODELS) if fast_only else ([GEMINI_PRO_MODEL] + list(GEMINI_FALLBACK_MODELS))
+        for m in pool:
             if m and m not in chosen:
                 chosen.append(m)
 
-    # Deprioritize models that recently hit hard 429 quota limits (keep them at the end, not dropped completely)
     fresh = [m for m in chosen if _QUOTA_SKIP_UNTIL.get(m, 0) <= now]
     skipped = [m for m in chosen if _QUOTA_SKIP_UNTIL.get(m, 0) > now]
     return (fresh + skipped)[:6]
 
 
-def _thinking_config_for(model_id):
+def _thinking_config_for(model_id, no_thinking=False):
+    if no_thinking:
+        low = model_id.lower()
+        if "gemini-2.5" in low:
+            return {"thinkingBudget": 0}
+        return None
     low = model_id.lower()
     if "gemini-3" in low or "gemini-4" in low:
         return {"thinkingLevel": "low"}
@@ -199,25 +202,34 @@ def _thinking_config_for(model_id):
     return None
 
 
-async def _call_gemini_json(session, system_prompt, user_prompt, temperature=0.35, max_output_tokens=6144):
+async def _call_gemini_json(
+    session,
+    system_prompt,
+    user_prompt,
+    temperature=0.35,
+    max_output_tokens=6144,
+    fast_only=False,
+    no_thinking=False,
+    req_timeout=36,
+):
     if not GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY is not configured")
     if aiohttp is None:
         raise RuntimeError("aiohttp is required for Gemini API calls")
 
-    candidates = await _resolve_model_candidates(session)
+    candidates = await _resolve_model_candidates(session, fast_only=fast_only)
     errors = []
 
     for model_id in candidates:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent?key={GEMINI_API_KEY}"
-        t_cfg = _thinking_config_for(model_id)
+        t_cfg = _thinking_config_for(model_id, no_thinking=no_thinking)
         for attempt in range(2):
             gen_cfg = {
                 "temperature": temperature,
                 "maxOutputTokens": max_output_tokens,
                 "responseMimeType": "application/json",
             }
-            if t_cfg and attempt == 0:
+            if t_cfg is not None and attempt == 0:
                 gen_cfg["thinkingConfig"] = t_cfg
 
             body = {
@@ -226,7 +238,7 @@ async def _call_gemini_json(session, system_prompt, user_prompt, temperature=0.3
                 "generationConfig": gen_cfg,
             }
             try:
-                async with session.post(url, json=body, timeout=aiohttp.ClientTimeout(total=38)) as resp:
+                async with session.post(url, json=body, timeout=aiohttp.ClientTimeout(total=req_timeout)) as resp:
                     raw = await resp.text()
                     if resp.status == 404:
                         errors.append(f"{model_id}: 404")
@@ -271,6 +283,197 @@ async def _call_gemini_json(session, system_prompt, user_prompt, temperature=0.3
                 if attempt == 0:
                     await asyncio.sleep(0.4)
     raise RuntimeError(" | ".join(errors[:4]) or "All Gemini models failed")
+
+
+# ---- Hardened Allowlist SVG Sanitizer (Anti Prompt-Injection / Stored XSS) ----
+_SVG_ALLOWED_TAGS = {
+    "svg", "g", "defs", "lineargradient", "radialgradient", "stop",
+    "marker", "clippath", "rect", "circle", "ellipse", "line",
+    "polyline", "polygon", "path", "text", "tspan",
+}
+_SVG_SHAPE_TAGS = {"rect", "circle", "ellipse", "line", "polyline", "polygon", "path"}
+_SVG_CANONICAL_TAGS = {
+    "lineargradient": "linearGradient",
+    "radialgradient": "radialGradient",
+    "clippath": "clipPath",
+}
+_SVG_ALLOWED_ATTRS = {
+    "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "dx", "dy",
+    "width", "height", "d", "points", "viewbox", "transform", "preserveaspectratio",
+    "fill", "stroke", "stroke-width", "stroke-dasharray", "stroke-dashoffset",
+    "stroke-linecap", "stroke-linejoin", "opacity", "fill-opacity", "stroke-opacity",
+    "font-size", "font-weight", "font-family", "text-anchor", "dominant-baseline",
+    "letter-spacing", "offset", "stop-color", "stop-opacity",
+    "marker-end", "marker-start", "clip-path",
+    "markerwidth", "markerheight", "refx", "refy", "orient", "gradientunits",
+    "id", "class", "data-beat",
+}
+_SVG_CANONICAL_ATTRS = {
+    "viewbox": "viewBox",
+    "preserveaspectratio": "preserveAspectRatio",
+    "markerwidth": "markerWidth",
+    "markerheight": "markerHeight",
+    "refx": "refX",
+    "refy": "refY",
+    "gradientunits": "gradientUnits",
+}
+_SAFE_URL_REF_RE = re.compile(r"^url\(#([A-Za-z][A-Za-z0-9_-]{0,40})\)$")
+_SAFE_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,40}$")
+_SAFE_CLASS_RE = re.compile(r"^lai-[a-z0-9-]+$")
+_SAFE_COLOR_OR_VAL_RE = re.compile(r"^[#(),.%A-Za-z0-9_\s\-+'\"/]+$")
+_BARE_AMP_RE = re.compile(r"&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9A-Fa-f]+);)")
+
+
+def sanitize_svg_markup(raw_svg, scene_idx=0):
+    """
+    Strict XML allowlist sanitizer for Skill-05 LLM-generated SVGs.
+    Blocks <script>, <style>, <use>, <animate*>, <image>, <a>, <foreignObject>, href, style='', <!DOCTYPE>,
+    external URLs, and namespaces all IDs per scene to prevent collisions and Stored XSS.
+    Returns sanitized SVG string or None if invalid/unsafe/empty.
+    """
+    if not isinstance(raw_svg, str):
+        return None
+    s = raw_svg.strip()
+    if not s or len(s) > 28000:
+        return None
+    low = s.lower()
+    if "<!doctype" in low or "<!entity" in low or "<?" in low:
+        return None
+    start_i = low.find("<svg")
+    end_i = low.rfind("</svg>")
+    if start_i == -1 or end_i == -1 or end_i <= start_i:
+        return None
+    s = s[start_i : end_i + 6]
+    # Auto-repair unescaped bare '&' (common in Cyrillic/math text like 'LTV & CAC')
+    s = _BARE_AMP_RE.sub("&amp;", s)
+
+    try:
+        root = ET.fromstring(s)
+    except Exception:
+        return None
+
+    def _local_name(tag_str):
+        if "}" in tag_str:
+            return tag_str.split("}", 1)[1]
+        return tag_str
+
+    if _local_name(root.tag).lower() != "svg":
+        return None
+
+    prefix = f"s{int(scene_idx)}_"
+    stats = {"nodes": 0, "shapes": 0, "has_beat": False}
+
+    def _clean_elem(elem):
+        if stats["nodes"] >= 250:
+            return None
+        lname = _local_name(elem.tag).lower()
+        if lname not in _SVG_ALLOWED_TAGS:
+            return None
+        stats["nodes"] += 1
+        if lname in _SVG_SHAPE_TAGS:
+            stats["shapes"] += 1
+
+        out_tag = _SVG_CANONICAL_TAGS.get(lname, lname)
+        new_el = ET.Element(out_tag)
+
+        for ak, av in (elem.attrib or {}).items():
+            a_local = _local_name(ak).lower()
+            if a_local.startswith("on") or a_local in ("href", "xlink:href", "style"):
+                continue
+            if a_local not in _SVG_ALLOWED_ATTRS:
+                continue
+            val = str(av or "").strip()
+            val_low = val.lower()
+            if not val or "javascript:" in val_low or "data:" in val_low or "expression(" in val_low:
+                continue
+
+            if a_local == "id":
+                if not _SAFE_ID_RE.match(val):
+                    continue
+                val = f"{prefix}{val}"
+            elif a_local == "class":
+                safe_cls = [c for c in val.split() if _SAFE_CLASS_RE.match(c)]
+                if not safe_cls:
+                    continue
+                val = " ".join(safe_cls)
+            elif a_local == "data-beat":
+                if not re.match(r"^[0-6]$", val):
+                    continue
+                stats["has_beat"] = True
+            elif a_local in ("fill", "stroke", "clip-path", "marker-end", "marker-start"):
+                if "url(" in val_low:
+                    m = _SAFE_URL_REF_RE.match(val)
+                    if not m:
+                        continue
+                    val = f"url(#{prefix}{m.group(1)})"
+                elif not _SAFE_COLOR_OR_VAL_RE.match(val):
+                    continue
+            else:
+                if "url(" in val_low:
+                    continue
+
+            new_el.set(_SVG_CANONICAL_ATTRS.get(a_local, a_local), val)
+
+        if elem.text and lname in ("text", "tspan"):
+            new_el.text = elem.text[:96]
+        if elem.tail and lname == "tspan":
+            new_el.tail = elem.tail[:40]
+
+        for child in elem:
+            c_clean = _clean_elem(child)
+            if c_clean is not None:
+                new_el.append(c_clean)
+        return new_el
+
+    cleaned_root = _clean_elem(root)
+    if cleaned_root is None or stats["shapes"] < 3:
+        return None
+
+    # Enforce canonical root geometry & XML namespace
+    cleaned_root.set("xmlns", "http://www.w3.org/2000/svg")
+    cleaned_root.set("viewBox", "0 0 1280 528")
+    cleaned_root.set("width", "1280")
+    cleaned_root.set("height", "528")
+    cleaned_root.set("preserveAspectRatio", "xMidYMid meet")
+
+    # If animator forgot data-beat groups, auto-tag top-level <g> children sequentially
+    if not stats["has_beat"]:
+        top_groups = [ch for ch in cleaned_root if ch.tag == "g"]
+        for gi, grp in enumerate(top_groups[:5]):
+            grp.set("data-beat", str(gi))
+
+    return ET.tostring(cleaned_root, encoding="unicode")
+
+
+def _split_dhh_beats(raw_beats, narration, max_beats=5):
+    """Ensures 4-5 calm, readable DHH subtitle beats (<= 86 chars each, never mid-sentence truncated!)."""
+    items = [re.sub(r"\s+", " ", str(b or "")).strip() for b in (raw_beats or []) if str(b or "").strip()]
+    if not items and narration:
+        items = [p.strip() for p in re.split(r"(?<=[.!?])\s+", str(narration).strip()) if p.strip()]
+
+    out = []
+    for bt in items:
+        if len(bt) <= 86:
+            out.append(bt)
+        else:
+            # Cleanly split long beat at punctuation or midpoint space so nothing is lost with '...'
+            mid = len(bt) // 2
+            split_idx = -1
+            for sep in (" — ", "; ", ", "):
+                pos = bt.find(sep, max(24, mid - 26), min(len(bt) - 18, mid + 26))
+                if pos != -1:
+                    split_idx = pos + len(sep)
+                    break
+            if split_idx == -1:
+                sp = bt.rfind(" ", 28, min(len(bt) - 14, 82))
+                split_idx = sp + 1 if sp != -1 else 82
+            p1 = bt[:split_idx].strip()
+            p2 = bt[split_idx:].strip()
+            if p1:
+                out.append(p1)
+            if p2:
+                out.append(p2)
+    return out[:max_beats] if out else [str(narration or "")[:82]]
 
 
 def _clip_word_safe(text, limit=92):
@@ -413,11 +616,10 @@ def _normalize_package(course_title_hint, output_lang, kg, notes_mm, video_out, 
             else:
                 tpl = template_cycle[s_idx % len(template_cycle)]
 
-        beats = [str(b).strip() for b in (sc.get("beats") or []) if str(b).strip()][:3]
+        beats = _split_dhh_beats(sc.get("beats"), sc.get("narration"), max_beats=5)
         narration = str(sc.get("narration") or " ".join(beats)).strip()
-        if not beats and narration:
-            parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", narration) if p.strip()]
-            beats = parts[:3] or [narration[:85]]
+        if not narration and beats:
+            narration = " ".join(beats)
 
         # Normalize per-beat highlightKeywords (synchronized caption <-> visual anchor for DHH learners)
         raw_kws = sc.get("highlightKeywords") if isinstance(sc.get("highlightKeywords"), list) else []
@@ -432,7 +634,19 @@ def _normalize_package(course_title_hint, output_lang, kg, notes_mm, video_out, 
         if vis.get("coreIcon") and vis["coreIcon"] not in VALID_ICONS:
             vis["coreIcon"] = "spark"
 
-        dur_est = round(max(9.0, min(20.0, len(narration) / 13.0 + 1.4)), 1)
+        raw_callouts = sc.get("termCallouts") if isinstance(sc.get("termCallouts"), list) else []
+        term_callouts = []
+        for tc in raw_callouts[:3]:
+            if isinstance(tc, dict) and tc.get("term"):
+                term_callouts.append({
+                    "term": _clip_word_safe(tc.get("term"), 18),
+                    "tag": _clip_word_safe(tc.get("tag") or "", 22),
+                    "beat": max(0, min(len(beats) - 1, int(tc.get("beat") or 0))),
+                })
+
+        svg_clean = sanitize_svg_markup(sc.get("svgMarkup") or sc.get("svg"), s_idx)
+
+        dur_est = round(max(10.0, min(34.0, len(narration) / 13.0 + 1.6)), 1)
         scenes.append({
             "id": str(sc.get("id") or f"scene_{s_idx+1}"),
             "sectionId": str(sc.get("sectionId") or f"sec_{min(len(sections), s_idx+1)}"),
@@ -444,6 +658,9 @@ def _normalize_package(course_title_hint, output_lang, kg, notes_mm, video_out, 
             "narration": narration,
             "caption": narration,
             "durationSec": dur_est,
+            "visualBrief": str(sc.get("visualBrief") or "").strip()[:600],
+            "termCallouts": term_callouts,
+            "svgMarkup": svg_clean,
             "visual": vis,
         })
 
@@ -481,7 +698,7 @@ def _normalize_package(course_title_hint, output_lang, kg, notes_mm, video_out, 
         })
 
     return {
-        "version": 3,
+        "version": 4,
         "courseTitle": course_title,
         "domain": domain,
         "outputLang": lang,
@@ -503,7 +720,9 @@ def _normalize_package(course_title_hint, output_lang, kg, notes_mm, video_out, 
                 "02_notes_mindmap.md",
                 "03_video_director.md",
                 "04_quiz_master.md",
+                "05_svg_animator.md",
             ],
+            "svgScenesGenerated": sum(1 for sc in scenes if sc.get("svgMarkup")),
             "tokensInput": int(usage_totals.get("input", 0)),
             "tokensOutput": int(usage_totals.get("output", 0)),
             "tokensTotal": int(usage_totals.get("total", 0)),
@@ -792,6 +1011,73 @@ def _build_local_fallback_package(course_title, lecture_text, glossary_text, out
     )
 
 
+async def _generate_scene_svgs_chunked(session, raw_scenes, lang="ru"):
+    """
+    STAGE 3: Skill 05 (Vector SVG Animator) in at most 2 parallel chunks (max 3 scenes/chunk)
+    using fast Flash models with no thinking overhead and a hard 32s stage deadline.
+    Never fails the main study package — any scene without valid SVG falls back silently to v3 Canvas!
+    """
+    if not isinstance(raw_scenes, list) or not raw_scenes:
+        return {}, {"input": 0, "output": 0, "total": 0}
+
+    sys_05 = load_skill_prompt("05_svg_animator.md", lang)
+    trimmed = raw_scenes[:6]
+    chunks = [list(enumerate(trimmed[:3])), list(enumerate(trimmed[3:], start=3))]
+    chunks = [c for c in chunks if c]
+
+    async def _run_chunk(chunk_items, delay_sec=0.0):
+        if delay_sec > 0:
+            await asyncio.sleep(delay_sec)
+        payload = [
+            {
+                "sceneIndex": idx,
+                "title": str(sc.get("title") or f"Сцена {idx+1}")[:60],
+                "beats": [str(b)[:84] for b in (sc.get("beats") or [])[:5]],
+                "visualBrief": str(sc.get("visualBrief") or sc.get("title") or "")[:450],
+                "termCallouts": (sc.get("termCallouts") or [])[:3],
+            }
+            for idx, sc in chunk_items
+        ]
+        user_p = f"Animate these {len(payload)} scenes as unique subject-specific SVGs (viewBox 0 0 1280 528):\n{json.dumps(payload, ensure_ascii=False)}"
+        return await _call_gemini_json(
+            session,
+            sys_05,
+            user_p,
+            temperature=0.4,
+            max_output_tokens=8192,
+            fast_only=True,
+            no_thinking=True,
+            req_timeout=28,
+        )
+
+    svg_map = {}
+    tok = {"input": 0, "output": 0, "total": 0}
+    try:
+        tasks = [_run_chunk(ch, delay_sec=i * 0.15) for i, ch in enumerate(chunks)]
+        results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=32.0)
+        for res in results:
+            if isinstance(res, Exception) or not isinstance(res, tuple):
+                print(f"[Skill 05 SVG chunk fallback] {res}")
+                continue
+            parsed, u = res
+            tok["input"] += int(u.get("input") or 0)
+            tok["output"] += int(u.get("output") or 0)
+            tok["total"] += int(u.get("total") or 0)
+            for item in (parsed.get("sceneSvgs") or []):
+                if not isinstance(item, dict):
+                    continue
+                s_idx = item.get("sceneIndex")
+                raw_svg = item.get("svg") or item.get("svgMarkup")
+                if isinstance(s_idx, int) and isinstance(raw_svg, str):
+                    clean = sanitize_svg_markup(raw_svg, s_idx)
+                    if clean:
+                        svg_map[s_idx] = clean
+    except Exception as err:
+        print(f"[Skill 05 SVG stage timeout/fallback] {err}")
+
+    return svg_map, tok
+
+
 async def _generate_package_async(course_title, lecture_text, glossary_text="", output_lang="ru"):
     clean_text = str(lecture_text or "").strip()[:MAX_INPUT_CHARS]
     clean_gloss = str(glossary_text or "").strip()[:6000]
@@ -802,36 +1088,48 @@ async def _generate_package_async(course_title, lecture_text, glossary_text="", 
 
     connector = aiohttp.TCPConnector(ssl=SSL_CONTEXT, limit=6)
     async with aiohttp.ClientSession(connector=connector) as session:
-        # STAGE 1: Skill 01 — Lecture Analyst (Gemini Pro)
+        # STAGE 1: Skill 01 — Lecture Analyst & DHH Terminology Extractor
         sys_01 = load_skill_prompt("01_lecture_analyst.md", lang)
         user_01 = (
             f"Course / Topic Hint: {course_title or '(detect automatically)'}\n\n"
             f"Optional Glossary Provided by User:\n{clean_gloss or '(none)'}\n\n"
             f"Raw Lecture Material:\n{clean_text}"
         )
-        kg, u1 = await _call_gemini_json(session, sys_01, user_01, temperature=0.25, max_output_tokens=6144)
+        kg, u1 = await _call_gemini_json(session, sys_01, user_01, temperature=0.25, max_output_tokens=6144, req_timeout=26)
         kg_compact = json.dumps(kg, ensure_ascii=False)
 
-        # STAGE 2: Parallel Fan-Out — Skills 02, 03, 04 simultaneously (Gemini Pro)
+        # STAGE 2: Parallel Fan-Out — Skills 02, 03 (DHH Scriptwriter), 04 (slightly staggered to avoid 429 stampede)
         sys_02 = load_skill_prompt("02_notes_mindmap.md", lang)
         sys_03 = load_skill_prompt("03_video_director.md", lang)
         sys_04 = load_skill_prompt("04_quiz_master.md", lang)
 
         user_kg_prompt = f"Verified Core Knowledge Graph JSON:\n{kg_compact}"
 
+        async def _staggered(delay, sys_p, temp):
+            if delay > 0:
+                await asyncio.sleep(delay)
+            return await _call_gemini_json(session, sys_p, user_kg_prompt, temperature=temp, max_output_tokens=6144, req_timeout=30)
+
         res_02, res_03, res_04 = await asyncio.gather(
-            _call_gemini_json(session, sys_02, user_kg_prompt, temperature=0.35, max_output_tokens=6144),
-            _call_gemini_json(session, sys_03, user_kg_prompt, temperature=0.45, max_output_tokens=6144),
-            _call_gemini_json(session, sys_04, user_kg_prompt, temperature=0.40, max_output_tokens=6144),
+            _staggered(0.0, sys_02, 0.35),
+            _staggered(0.12, sys_03, 0.45),
+            _staggered(0.24, sys_04, 0.40),
         )
         notes_mm, u2 = res_02
         video_out, u3 = res_03
         quiz_out, u4 = res_04
 
+        # STAGE 3: Skill 05 — 2-Chunk Parallel Generative Vector SVG Animator (hard 32s cap, graceful Canvas fallback)
+        raw_scenes = video_out.get("scenes") if isinstance(video_out.get("scenes"), list) else []
+        svg_map, u5 = await _generate_scene_svgs_chunked(session, raw_scenes, lang)
+        for s_idx, sc in enumerate(raw_scenes):
+            if isinstance(sc, dict) and s_idx in svg_map:
+                sc["svgMarkup"] = svg_map[s_idx]
+
         usage_totals = {
-            "input": u1["input"] + u2["input"] + u3["input"] + u4["input"],
-            "output": u1["output"] + u2["output"] + u3["output"] + u4["output"],
-            "total": u1["total"] + u2["total"] + u3["total"] + u4["total"],
+            "input": u1["input"] + u2["input"] + u3["input"] + u4["input"] + u5["input"],
+            "output": u1["output"] + u2["output"] + u3["output"] + u4["output"] + u5["output"],
+            "total": u1["total"] + u2["total"] + u3["total"] + u4["total"] + u5["total"],
             "ttsTokens": 0,
         }
         return _normalize_package(
@@ -843,18 +1141,18 @@ async def _generate_package_async(course_title, lecture_text, glossary_text="", 
             quiz_out,
             usage_totals,
             u1["model"],
-            "gemini_pro_skills",
+            "gemini_v4_svg_skills",
             clean_text,
         )
 
 
 def compute_content_hash(course_title, lecture_text, glossary_text, output_lang):
-    raw = f"v3::{output_lang}::{str(course_title or '').strip()}::{str(glossary_text or '').strip()}::{str(lecture_text or '').strip()}"
+    raw = f"v4::{output_lang}::{str(course_title or '').strip()}::{str(glossary_text or '').strip()}::{str(lecture_text or '').strip()}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def generate_study_package_sync(course_title, lecture_text, glossary_text="", output_lang="ru"):
     return run_async(
         _generate_package_async(course_title, lecture_text, glossary_text, output_lang),
-        timeout=150,
+        timeout=140,
     )

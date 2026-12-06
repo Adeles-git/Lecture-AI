@@ -7,9 +7,10 @@
 //   • Preloaded Single-Voice WebAudio -> 0 mid-video pauses, 0 voice switching
 
 window.LectureMotionEngine = class LectureMotionEngine {
-  constructor(canvas) {
+  constructor(canvas, svgLayer = null) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
+    this.svgLayer = svgLayer;
     this.W = canvas.width || 1280;
     this.H = canvas.height || 720;
 
@@ -23,15 +24,17 @@ window.LectureMotionEngine = class LectureMotionEngine {
     this.lastFrameTs = null;
     this.animFrameId = null;
 
-    // Preloaded WebAudio state
+    // Preloaded WebAudio state + race-free play token
     this.audioCtx = null;
     this.ttsEnabled = true;
     this.activeSource = null;
     this.lastSpokenSceneIdx = -1;
+    this._playToken = 0;
+    this._mountedSvgSceneIdx = -1;
     this.isExporting = false;
     this.cancelExportFlag = false;
 
-    // Accessibility settings
+    // Accessibility settings (synced with topbar A / A+ / A++, Contrast, Calm)
     this.highContrast = false;
     this.reducedMotion = false;
     this.subtitleScale = "m"; // 'm' (22px), 'l' (26px), 'xl' (30px)
@@ -106,6 +109,11 @@ window.LectureMotionEngine = class LectureMotionEngine {
     this.hasStartedOnce = false;
     this.pause();
     this.courseTitle = courseTitle || "";
+    this._mountedSvgSceneIdx = -1;
+    if (this.svgLayer) {
+      this.svgLayer.replaceChildren();
+      this.svgLayer.classList.add("hidden");
+    }
     this.scenes = (Array.isArray(scenes) ? scenes : []).map((sc, idx) => ({
       ...sc,
       index: idx,
@@ -113,6 +121,8 @@ window.LectureMotionEngine = class LectureMotionEngine {
       durationSec: Math.max(6, Number(sc.durationSec) || 12),
       audioBuffer: sc.audioBuffer || null,
       beatTimings: sc.beatTimings || null,
+      svgMarkup: typeof sc.svgMarkup === "string" && sc.svgMarkup.includes("<svg") ? sc.svgMarkup : null,
+      _exportBitmaps: null,
     }));
     this.currentTime = 0;
     this.lastSpokenSceneIdx = -1;
@@ -151,8 +161,8 @@ window.LectureMotionEngine = class LectureMotionEngine {
           sc.audioBuffer = decoded;
           sc.audioProvider = item.provider || "edge_neural";
           sc.beatTimings = Array.isArray(item.beats) && item.beats.length ? item.beats : null;
-          // Exact audio-locked duration + calm 0.6s reading breath at end of scene
-          sc.durationSec = Math.max(4.5, +(decoded.duration + 0.6).toFixed(2));
+          // Exact audio-locked duration + calm 0.75s reading breath at end of scene
+          sc.durationSec = Math.max(4.5, +(decoded.duration + 0.75).toFixed(2));
           loadedCount++;
         } catch (err) {
           console.warn("Audio decode failed for scene", idx, err);
@@ -163,6 +173,25 @@ window.LectureMotionEngine = class LectureMotionEngine {
     this.recalcTotalDuration();
     this.renderFrame(this.currentTime);
     return { loadedCount, total: this.scenes.length };
+  }
+
+  async loadSingleSceneAudio(sceneIdx, arrayBuffer, meta = {}) {
+    const ctx = this.ensureAudioContext();
+    const sc = this.scenes[sceneIdx];
+    if (!ctx || !sc || !arrayBuffer) return false;
+    try {
+      const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+      sc.audioBuffer = decoded;
+      sc.audioProvider = meta.provider || "edge_neural";
+      sc.beatTimings = Array.isArray(meta.beats) && meta.beats.length ? meta.beats : null;
+      sc.durationSec = Math.max(4.5, +(decoded.duration + 0.75).toFixed(2));
+      this.recalcTotalDuration();
+      this.renderFrame(this.currentTime);
+      return true;
+    } catch (err) {
+      console.warn("Single scene audio decode failed", sceneIdx, err);
+      return false;
+    }
   }
 
   recalcTotalDuration() {
@@ -234,25 +263,39 @@ window.LectureMotionEngine = class LectureMotionEngine {
 
   play() {
     if (!this.scenes.length) return;
-    this.ensureAudioContext();
+    const ctx = this.ensureAudioContext();
+    // Invoke resume() synchronously inside click gesture to satisfy Chrome/Safari autoplay policies!
+    const resumeP = ctx && ctx.state === "suspended" ? ctx.resume().catch(() => {}) : Promise.resolve();
     if (this.currentTime >= this.totalDuration - 0.08) {
       this.currentTime = 0;
     }
     this.hasStartedOnce = true;
     this.isPlaying = true;
-    this.lastFrameTs = performance.now();
+    const token = ++this._playToken;
     const info = this.getSceneAtTime(this.currentTime);
-    this.playSceneAudio(info.index, info.localTime);
+    this.lastSpokenSceneIdx = info.index;
     if (this.onPlayStateChange) this.onPlayStateChange(true, this.hasStartedOnce);
-    this._loop();
+
+    resumeP.then(() => {
+      if (!this.isPlaying || token !== this._playToken) return;
+      this.lastFrameTs = performance.now();
+      this.playSceneAudio(info.index, info.localTime);
+      this.renderFrame(this.currentTime);
+      this._loop();
+    });
   }
 
   pause() {
+    this._playToken++;
     this.isPlaying = false;
     this.stopActiveAudio();
     if (this.animFrameId) {
       cancelAnimationFrame(this.animFrameId);
       this.animFrameId = null;
+    }
+    if (this.svgLayer) {
+      const svgEl = this.svgLayer.querySelector("svg");
+      if (svgEl) svgEl.classList.remove("is-playing");
     }
     if (this.onPlayStateChange) this.onPlayStateChange(false, this.hasStartedOnce);
   }
@@ -856,41 +899,107 @@ window.LectureMotionEngine = class LectureMotionEngine {
     }
     ctx.restore();
 
-    // 3. Main Visual Explainer Stage (Zone 2: y 64..566 with gentle Camera Rig!)
-    ctx.save();
-    ctx.globalAlpha = sceneAlpha;
-    if (!this.reducedMotion) {
-      // Gentle breathing camera zoom (1.0 -> 1.026) centered on visual stage
-      const camZoom = 1 + LectureMotionEngine.easeInOutCubic(p) * 0.024;
-      ctx.translate(W / 2, 315);
-      ctx.scale(camZoom, camZoom);
-      ctx.translate(-W / 2, -315);
-    }
-
-    const tpl = sc.template || "mechanism_flow";
-    if (tpl === "hook_spotlight") {
-      this._renderHookSpotlight(ctx, sc, p, beat, pal, t);
-    } else if (tpl === "anatomy_cutaway") {
-      this._renderAnatomyCutaway(ctx, sc, p, beat, pal, t);
-    } else if (tpl === "spatial_constellation") {
-      this._renderSpatialConstellation(ctx, sc, p, beat, pal, t);
-    } else if (tpl === "versus_balance") {
-      this._renderVersusBalance(ctx, sc, p, beat, pal, t);
-    } else if (tpl === "dynamic_scale") {
-      this._renderDynamicScale(ctx, sc, p, beat, pal, t);
-    } else if (tpl === "cause_wave") {
-      this._renderCauseWave(ctx, sc, p, beat, pal, t);
-    } else if (tpl === "synthesis_orbit") {
-      this._renderSynthesisOrbit(ctx, sc, p, beat, pal, t);
+    // 3. Main Visual Explainer Stage (Skill-Generated Animated SVG OR Fallback Procedural Canvas)
+    const hasSkillSvg = Boolean(sc.svgMarkup);
+    if (hasSkillSvg && !this.isExporting && this.svgLayer) {
+      this._syncSvgStage(sc, info.index, beat.index, sceneAlpha);
     } else {
-      this._renderMechanismFlow(ctx, sc, p, beat, pal, t);
+      if (this.svgLayer && !this.svgLayer.classList.contains("hidden")) {
+        this.svgLayer.classList.add("hidden");
+      }
+      ctx.save();
+      ctx.globalAlpha = sceneAlpha;
+      if (hasSkillSvg && this.isExporting && sc._exportBitmaps && sc._exportBitmaps.length) {
+        const bmp = sc._exportBitmaps[Math.min(sc._exportBitmaps.length - 1, beat.index)];
+        if (bmp) {
+          if (!this.reducedMotion) {
+            const camZoom = 1 + LectureMotionEngine.easeInOutCubic(p) * 0.018;
+            ctx.translate(W / 2, 320);
+            ctx.scale(camZoom, camZoom);
+            ctx.translate(-W / 2, -320);
+          }
+          ctx.drawImage(bmp, 0, 56, 1280, 528);
+        }
+      } else {
+        if (!this.reducedMotion) {
+          const camZoom = 1 + LectureMotionEngine.easeInOutCubic(p) * 0.024;
+          ctx.translate(W / 2, 315);
+          ctx.scale(camZoom, camZoom);
+          ctx.translate(-W / 2, -315);
+        }
+        const tpl = sc.template || "mechanism_flow";
+        if (tpl === "hook_spotlight") {
+          this._renderHookSpotlight(ctx, sc, p, beat, pal, t);
+        } else if (tpl === "anatomy_cutaway") {
+          this._renderAnatomyCutaway(ctx, sc, p, beat, pal, t);
+        } else if (tpl === "spatial_constellation") {
+          this._renderSpatialConstellation(ctx, sc, p, beat, pal, t);
+        } else if (tpl === "versus_balance") {
+          this._renderVersusBalance(ctx, sc, p, beat, pal, t);
+        } else if (tpl === "dynamic_scale") {
+          this._renderDynamicScale(ctx, sc, p, beat, pal, t);
+        } else if (tpl === "cause_wave") {
+          this._renderCauseWave(ctx, sc, p, beat, pal, t);
+        } else if (tpl === "synthesis_orbit") {
+          this._renderSynthesisOrbit(ctx, sc, p, beat, pal, t);
+        } else {
+          this._renderMechanismFlow(ctx, sc, p, beat, pal, t);
+        }
+      }
+      ctx.restore();
     }
-    ctx.restore();
 
-    // 4. Dedicated DHH Subtitle Dock (Zone 3: y 582..702)
+    // 4. Dedicated DHH Subtitle Dock (Dynamic height for A / A+ / A++, zero overlap!)
     this._renderSubtitleDock(ctx, beat, pal);
     if (this.onActiveCaptionChange) {
       this.onActiveCaptionChange(beat);
+    }
+  }
+
+  // ---- Safe Client Defense-in-Depth Skill-SVG Mounting ----
+  _parseSanitizedSvgElement(svgMarkup) {
+    if (!svgMarkup || typeof DOMParser === "undefined") return null;
+    try {
+      const doc = new DOMParser().parseFromString(svgMarkup, "image/svg+xml");
+      if (doc.querySelector("parsererror")) return null;
+      const svg = doc.documentElement;
+      if (!svg || svg.tagName.toLowerCase() !== "svg") return null;
+      const banned = svg.querySelectorAll("script, style, foreignObject, iframe, object, embed, use, image, feImage, a, animate, animateTransform, set");
+      banned.forEach((n) => n.remove());
+      svg.querySelectorAll("*").forEach((el) => {
+        Array.from(el.attributes).forEach((at) => {
+          const n = at.name.toLowerCase();
+          if (n.startsWith("on") || n === "href" || n === "xlink:href" || n === "style") {
+            el.removeAttribute(at.name);
+          }
+        });
+      });
+      svg.setAttribute("class", "skill-svg-root");
+      return document.importNode(svg, true);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  _syncSvgStage(sc, sceneIdx, beatIdx, sceneAlpha) {
+    if (!this.svgLayer) return;
+    if (this._mountedSvgSceneIdx !== sceneIdx) {
+      const el = this._parseSanitizedSvgElement(sc.svgMarkup);
+      if (!el) {
+        sc.svgMarkup = null;
+        this.svgLayer.classList.add("hidden");
+        return;
+      }
+      this.svgLayer.replaceChildren(el);
+      this._mountedSvgSceneIdx = sceneIdx;
+    }
+    this.svgLayer.classList.remove("hidden");
+    this.svgLayer.style.opacity = String(sceneAlpha.toFixed(3));
+    const root = this.svgLayer.querySelector("svg");
+    if (root) {
+      root.setAttribute("data-active-beat", String(beatIdx));
+      root.classList.toggle("is-playing", this.isPlaying && !this.reducedMotion);
+      root.classList.toggle("is-reduced", this.reducedMotion);
     }
   }
 
@@ -2318,13 +2427,13 @@ window.LectureMotionEngine = class LectureMotionEngine {
   }
 
   // =========================================================================
-  // DHH SUBTITLE DOCK (WCAG AAA, M/L/XL Scale, Synchronous Keyword Highlight!)
+  // DHH SUBTITLE DOCK (Dynamic Height for A / A+ / A++, Top-Right Beat Dots!)
   // =========================================================================
   _renderSubtitleDock(ctx, beat, pal) {
     const W = this.W;
     const H = this.H;
-    const dockH = 114;
-    const y = H - dockH - 16;
+    const dockH = this.subtitleScale === "xl" ? 128 : (this.subtitleScale === "l" ? 120 : 114);
+    const y = H - dockH - 12;
 
     ctx.save();
     this._withPaperShadow(ctx, pal, 1.1, () => {
@@ -2337,31 +2446,35 @@ window.LectureMotionEngine = class LectureMotionEngine {
     ctx.lineWidth = 1.4;
     ctx.stroke();
 
-    // Smooth beat reading progress bar along top edge of dock
-    const progGrad = ctx.createLinearGradient(60, 0, W - 60, 0);
-    progGrad.addColorStop(0, pal.burgundyLight);
-    progGrad.addColorStop(1, pal.captionHighlight);
-    ctx.fillStyle = progGrad;
-    this._roundRect(ctx, 60, y + 10, (W - 120) * beat.progress, 3.5, 2);
-    ctx.fill();
-
-    // 3 subtle beat indicator dots left
-    for (let bi = 0; bi < (beat.total || 3); bi++) {
+    // Top-right beat dots (zero collision with 30px XL Line 2 descenders or amber underline!)
+    const totalBeats = Math.max(1, Math.min(6, beat.total || 3));
+    const dotsRightX = W - 64;
+    for (let bi = 0; bi < totalBeats; bi++) {
+      const dx = dotsRightX - (totalBeats - 1 - bi) * 12;
       ctx.beginPath();
-      ctx.arc(64 + bi * 12, y + dockH - 16, bi === beat.index ? 3.5 : 2.5, 0, Math.PI * 2);
+      ctx.arc(dx, y + 12, bi === beat.index ? 3.5 : 2.4, 0, Math.PI * 2);
       ctx.fillStyle = bi === beat.index ? pal.captionHighlight : "rgba(255,255,255,0.28)";
       ctx.fill();
     }
 
-    // Dynamic DHH font scale (M=22px, L=26px, XL=29px)
-    const fontSize = this.subtitleScale === "xl" ? 29 : (this.subtitleScale === "l" ? 25.5 : 22);
-    const lineH = Math.round(fontSize * 1.32);
-    ctx.font = `600 ${fontSize}px 'Inter', sans-serif`;
+    // Smooth beat reading progress bar along top edge (stopping cleanly left of beat dots)
+    const progMaxW = W - 134 - totalBeats * 12;
+    const progGrad = ctx.createLinearGradient(60, 0, 60 + progMaxW, 0);
+    progGrad.addColorStop(0, pal.burgundyLight);
+    progGrad.addColorStop(1, pal.captionHighlight);
+    ctx.fillStyle = progGrad;
+    this._roundRect(ctx, 60, y + 10, progMaxW * beat.progress, 3.5, 2);
+    ctx.fill();
+
+    // Unified A / A+ / A++ DHH font scale (M=22px, L=26px, XL=30px)
+    const fontSize = this.subtitleScale === "xl" ? 30 : (this.subtitleScale === "l" ? 26 : 22);
+    const lineH = Math.round(fontSize * 1.3);
+    ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, 'Inter', sans-serif`;
     ctx.textBaseline = "top";
 
-    const lines = this._wrapText(ctx, beat.text || "", W - 156, 2);
+    const lines = this._wrapText(ctx, beat.text || "", W - 144, 2);
     const totalTextH = lines.length * lineH;
-    const startY = y + Math.round((dockH - totalTextH) / 2) + 4;
+    const startY = y + 18 + Math.round((dockH - 22 - totalTextH) / 2);
     const kw = String(beat.keyword || "").trim();
     const kwLow = kw.toLowerCase();
 
@@ -2383,7 +2496,6 @@ window.LectureMotionEngine = class LectureMotionEngine {
         ctx.fillStyle = pal.captionInk;
         ctx.fillText(before, lineStartX, ly);
 
-        // Synchronous warm amber keyword highlight + soft underline
         ctx.fillStyle = pal.captionHighlight;
         ctx.fillText(match, lineStartX + wBefore, ly);
         ctx.fillStyle = "rgba(253, 230, 138, 0.45)";
@@ -2400,7 +2512,81 @@ window.LectureMotionEngine = class LectureMotionEngine {
     ctx.restore();
   }
 
-  // ---- Real-Time WebM Export ----
+  // ---- Deterministic Pre-Baked SVG Beat Bitmaps for Drift-Free Video Export ----
+  async _bakeExportBitmaps() {
+    const themeVars = this.highContrast
+      ? {
+          "--svg-surface": "#18181C",
+          "--svg-soft": "#222228",
+          "--svg-ink": "#FFFFFF",
+          "--svg-muted": "#D4D4D8",
+          "--svg-border": "rgba(255,255,255,0.28)",
+          "--svg-burg": "#FB7185",
+          "--svg-burg-soft": "rgba(251,113,133,0.2)",
+          "--svg-teal": "#2DD4BF",
+          "--svg-teal-soft": "rgba(45,212,191,0.18)",
+          "--svg-amber": "#FBBF24",
+          "--svg-amber-soft": "rgba(251,191,36,0.2)",
+          "--svg-indigo": "#818CF8",
+          "--svg-indigo-soft": "rgba(129,140,248,0.2)",
+          "--svg-risk": "#F87171",
+          "--svg-risk-soft": "rgba(248,113,113,0.2)",
+        }
+      : {
+          "--svg-surface": "#FFFFFF",
+          "--svg-soft": "#EFECE6",
+          "--svg-ink": "#1F1B18",
+          "--svg-muted": "#5C554F",
+          "--svg-border": "#DDD7CE",
+          "--svg-burg": "#6E1D2E",
+          "--svg-burg-soft": "#FBECEF",
+          "--svg-teal": "#0F766E",
+          "--svg-teal-soft": "#E6F5F3",
+          "--svg-amber": "#D97706",
+          "--svg-amber-soft": "#FEF3C7",
+          "--svg-indigo": "#3730A3",
+          "--svg-indigo-soft": "#EEF2FF",
+          "--svg-risk": "#DC2626",
+          "--svg-risk-soft": "#FEE2E2",
+        };
+
+    const resolveVars = (str) =>
+      str.replace(/var\(\s*(--svg-[a-z-]+)\s*(?:,\s*([^)]+))?\)/g, (_, name, fb) => themeVars[name] || (fb || "#1F1B18").trim());
+
+    for (const sc of this.scenes) {
+      if (!sc.svgMarkup) {
+        sc._exportBitmaps = null;
+        continue;
+      }
+      const nBeats = Math.max(1, (sc.beats || []).length);
+      const bitmaps = [];
+      for (let b = 0; b < nBeats; b++) {
+        const el = this._parseSanitizedSvgElement(sc.svgMarkup);
+        if (!el) break;
+        el.querySelectorAll("[data-beat]").forEach((grp) => {
+          const gb = Number(grp.getAttribute("data-beat") || 0);
+          grp.setAttribute("opacity", gb <= b ? "1" : "0");
+        });
+        const xml = resolveVars(new XMLSerializer().serializeToString(el));
+        const dataUri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(xml)}`;
+        try {
+          const img = await new Promise((resolve, reject) => {
+            const im = new Image();
+            im.onload = () => resolve(im);
+            im.onerror = reject;
+            im.src = dataUri;
+          });
+          const bmp = typeof createImageBitmap === "function" ? await createImageBitmap(img) : img;
+          bitmaps.push(bmp);
+        } catch (_) {
+          bitmaps.push(null);
+        }
+      }
+      sc._exportBitmaps = bitmaps.some(Boolean) ? bitmaps : null;
+    }
+  }
+
+  // ---- Real-Time Deterministic WebM / MP4 Export ----
   async exportVideo(onProgress) {
     if (!this.scenes.length || this.isExporting) return null;
     if (typeof MediaRecorder === "undefined" || !this.canvas.captureStream) {
@@ -2409,8 +2595,21 @@ window.LectureMotionEngine = class LectureMotionEngine {
     this.pause();
     this.isExporting = true;
     this.cancelExportFlag = false;
+    if (this.svgLayer) this.svgLayer.classList.add("hidden");
 
     const ctx = this.ensureAudioContext();
+    // Always await AudioContext resume so exporting before clicking Play still captures audio!
+    if (ctx && ctx.state === "suspended") {
+      try { await ctx.resume(); } catch (_) {}
+    }
+
+    await this._bakeExportBitmaps();
+    if (this.cancelExportFlag) {
+      this.isExporting = false;
+      this.renderFrame(this.currentTime);
+      return null;
+    }
+
     const videoStream = this.canvas.captureStream(30);
     let combinedStream = videoStream;
     let destNode = null;
@@ -2422,17 +2621,26 @@ window.LectureMotionEngine = class LectureMotionEngine {
       ]);
     }
 
-    const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9,opus")
-      ? "video/webm;codecs=vp9,opus"
-      : "video/webm";
-    const recorder = new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: 3800000 });
+    const mimeCandidates = [
+      { mime: "video/webm;codecs=vp9,opus", ext: "webm" },
+      { mime: "video/webm;codecs=vp8,opus", ext: "webm" },
+      { mime: "video/webm", ext: "webm" },
+      { mime: "video/mp4", ext: "mp4" },
+    ];
+    const picked = mimeCandidates.find((c) => MediaRecorder.isTypeSupported(c.mime)) || { mime: "", ext: "webm" };
+    const recOpts = picked.mime ? { mimeType: picked.mime, videoBitsPerSecond: 3800000 } : { videoBitsPerSecond: 3800000 };
+    const recorder = new MediaRecorder(combinedStream, recOpts);
     const chunks = [];
     recorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) chunks.push(e.data);
     };
 
     const donePromise = new Promise((resolve) => {
-      recorder.onstop = () => resolve(new Blob(chunks, { type: "video/webm" }));
+      recorder.onstop = () => {
+        const blob = new Blob(chunks, { type: picked.mime || "video/webm" });
+        blob.exportExt = picked.ext;
+        resolve(blob);
+      };
     });
 
     recorder.start(250);
@@ -2474,6 +2682,7 @@ window.LectureMotionEngine = class LectureMotionEngine {
     recorder.stop();
     const blob = await donePromise;
     this.isExporting = false;
+    this.renderFrame(this.currentTime);
     if (this.cancelExportFlag) return null;
     return blob;
   }

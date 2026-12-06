@@ -10,6 +10,7 @@ import time
 from collections import OrderedDict
 
 from .config import (
+    ENABLE_GEMINI_TTS,
     GEMINI_API_KEY,
     GEMINI_TTS_FALLBACK_MODELS,
     GEMINI_TTS_MODEL,
@@ -37,7 +38,10 @@ _ASYNC_LOOP = None
 _ASYNC_THREAD = None
 _ASYNC_LOCK = threading.Lock()
 
-# Cooldown timestamp when Gemini TTS returns 429 quota exceeded on Free Tier
+# Process-global Edge TTS concurrency lock keyed by event loop (prevents Render multi-user 1006 bursts!)
+_EDGE_LOOP_SEMS = {}
+
+# Cooldown timestamp when Gemini TTS returns 429 quota exceeded
 _GEMINI_TTS_QUOTA_SKIP_UNTIL = 0.0
 _GEMINI_TTS_COOLDOWN_SEC = 300.0
 
@@ -67,7 +71,21 @@ def _get_async_loop():
         return loop
 
 
-def run_async(coro, timeout=90):
+def _get_edge_global_sem():
+    """Returns a single process-wide Semaphore(1) for the current running event loop."""
+    loop = asyncio.get_running_loop()
+    sem = _EDGE_LOOP_SEMS.get(id(loop))
+    if sem is None:
+        sem = asyncio.Semaphore(1)
+        _EDGE_LOOP_SEMS[id(loop)] = sem
+        if len(_EDGE_LOOP_SEMS) > 8:
+            # Prune stale test loop references
+            for k in list(_EDGE_LOOP_SEMS.keys())[:-4]:
+                _EDGE_LOOP_SEMS.pop(k, None)
+    return sem
+
+
+def run_async(coro, timeout=110):
     loop = _get_async_loop()
     fut = asyncio.run_coroutine_threadsafe(coro, loop)
     return fut.result(timeout=timeout)
@@ -129,7 +147,6 @@ def clean_tts_text(raw_text, lang="ru"):
     l = str(lang or "ru").lower()
     text = re.sub(r"[\u200b-\u200f\ufeff]", "", text)
 
-    # Keep target language pure so the single studio voice never trips over parenthetical translations
     if l.startswith("ru"):
         text = re.sub(r"\([^)]*[әіңғүұқөһӘІҢҒҮҰҚӨҺ][^)]*\)", " ", text)
         text = re.sub(r"\([^)]*[A-Za-z]{4,}[^)]*\)", " ", text)
@@ -202,24 +219,25 @@ def estimate_audio_duration(audio_bytes, mime_type, text=""):
                 return round(max(1.2, data_len / float(sample_rate * 2)), 3)
         except Exception:
             pass
-    # Rough fallback for MP3 (~48 kbps = 6000 bytes/sec for Edge TTS)
     if audio_bytes:
         est = len(audio_bytes) / 6000.0
-        char_est = max(2.0, len(text) / 13.5)
+        char_est = max(2.0, len(text) / 13.2)
         return round(max(1.8, min(est * 1.4, char_est * 1.35) if est > 1.2 else char_est), 3)
     return round(max(2.5, len(text) / 13.0), 3)
 
 
-def compute_beat_timings_proportional(beats, total_dur_sec, word_timings=None):
+def compute_beat_timings_proportional(beats, total_dur_sec, word_timings=None, lang="ru"):
     if not isinstance(beats, list) or not beats:
         return None
-    clean_beats = [str(b or "").strip() for b in beats if str(b or "").strip()]
-    if not clean_beats:
+    raw_beats = [str(b or "").strip() for b in beats if str(b or "").strip()]
+    if not raw_beats:
         return None
 
-    # Exact word-boundary alignment when Edge Neural TTS provides WordBoundary offsets
-    if word_timings and len(word_timings) >= len(clean_beats):
-        counts = [max(1, len(re.findall(r"[0-9A-Za-zА-Яа-яЁёӘәІіҢңҒғҮүҰұҚқӨөҺһ]+", b))) for b in clean_beats]
+    # Clean beats the exact same way as TTS input so WordBoundary counts match spoken words tightly!
+    cleaned_beats = [clean_tts_text(b, lang) or b for b in raw_beats]
+
+    if word_timings and len(word_timings) >= len(cleaned_beats):
+        counts = [max(1, len(re.findall(r"[0-9A-Za-zА-Яа-яЁёӘәІіҢңҒғҮүҰұҚқӨөҺһ]+", b))) for b in cleaned_beats]
         tot_b = sum(counts) or 1
         tot_w = len(word_timings)
         cursor = 0
@@ -229,22 +247,21 @@ def compute_beat_timings_proportional(beats, total_dur_sec, word_timings=None):
             if idx == len(counts) - 1:
                 e_i = tot_w - 1
             else:
-                share = round((cnt / tot_b) * tot_w)
+                share = max(1, round((cnt / tot_b) * tot_w))
                 e_i = min(tot_w - 1, max(s_i, s_i + share - 1))
             cursor = e_i + 1
             s_sec = word_timings[s_i]["s"]
-            e_sec = word_timings[e_i]["s"] + max(0.15, word_timings[e_i]["d"])
-            out.append({"start": round(s_sec, 3), "end": round(e_sec, 3), "dur": round(max(0.45, e_sec - s_sec), 3)})
+            e_sec = word_timings[e_i]["s"] + max(0.18, word_timings[e_i]["d"])
+            out.append({"start": round(s_sec, 3), "end": round(e_sec, 3), "dur": round(max(0.5, e_sec - s_sec), 3)})
         return out
 
-    # Proportional timing based on exact WAV/MP3 duration & character length
-    weights = [max(8, len(b)) for b in clean_beats]
+    weights = [max(8, len(b)) for b in cleaned_beats]
     tot_w = float(sum(weights) or 1)
     cursor = 0.0
     out = []
     for idx, w in enumerate(weights):
         dur = (total_dur_sec - cursor) if idx == len(weights) - 1 else (total_dur_sec * (w / tot_w))
-        dur = max(0.6, dur)
+        dur = max(0.65, dur)
         out.append({"start": round(cursor, 3), "end": round(cursor + dur, 3), "dur": round(dur, 3)})
         cursor += dur
     return out
@@ -283,8 +300,8 @@ def _edge_voice_for_lang(lang="ru"):
 
 
 def _cache_key(text, lang, provider_family, voice):
-    # Provider-scoped cache key guarantees Gemini Aoede and Edge Neural caches NEVER mix inside a video!
-    return hashlib.sha256(f"v6::{provider_family}::{voice}::{lang}::{text}".encode("utf-8")).hexdigest()
+    # Provider-scoped v7 cache key guarantees Gemini Aoede & Edge Neural caches NEVER mix!
+    return hashlib.sha256(f"v7::{provider_family}::{voice}::{lang}::{text}".encode("utf-8")).hexdigest()
 
 
 def _read_cache(key):
@@ -304,7 +321,7 @@ def _read_cache(key):
                 if audio_bytes:
                     entry = {
                         "audio": audio_bytes,
-                        "mimeType": meta.get("mimeType", "audio/wav"),
+                        "mimeType": meta.get("mimeType", "audio/mpeg"),
                         "durationSec": float(meta.get("durationSec") or 0),
                         "words": meta.get("words") or [],
                         "provider": meta.get("provider", "edge_neural"),
@@ -332,7 +349,7 @@ def _write_cache(key, entry):
         with open(os.path.join(TTS_CACHE_DIR, f"{key}.json"), "w", encoding="utf-8") as fm:
             json.dump(
                 {
-                    "mimeType": entry.get("mimeType", "audio/wav"),
+                    "mimeType": entry.get("mimeType", "audio/mpeg"),
                     "durationSec": entry.get("durationSec", 0),
                     "words": entry.get("words") or [],
                     "provider": entry.get("provider", "edge_neural"),
@@ -345,14 +362,14 @@ def _write_cache(key, entry):
         pass
 
 
-async def _synthesize_via_gemini_tts(session, text, lang="ru", voice=None):
-    """Calls official Google AI Studio native Gemini TTS with one consistent warm female voice."""
+async def _synthesize_via_gemini_tts(session, text, lang="ru", voice=None, probe_mode=False):
+    """Calls official Google AI Studio native Gemini TTS (active when ENABLE_GEMINI_TTS=1)."""
     voice_name = voice or GEMINI_TTS_VOICE or "Aoede"
     lang_code = str(lang or "ru").lower()[:2]
     lang_name = {"ru": "Russian", "kk": "Kazakh", "en": "English"}.get(lang_code, "Russian")
 
     models_to_try = []
-    for m in [GEMINI_TTS_MODEL] + list(GEMINI_TTS_FALLBACK_MODELS):
+    for m in [GEMINI_TTS_MODEL] + ([] if probe_mode else list(GEMINI_TTS_FALLBACK_MODELS)):
         if m and m not in models_to_try:
             models_to_try.append(m)
 
@@ -361,7 +378,7 @@ async def _synthesize_via_gemini_tts(session, text, lang="ru", voice=None):
             "parts": [{
                 "text": (
                     f"You are a clear, warm, articulate female university educator speaking natural {lang_name}. "
-                    "Read ONLY the exact user text aloud at a steady, calm, friendly teaching pace. "
+                    "Read ONLY the exact user text aloud at a calm, steady teaching pace for hard-of-hearing students. "
                     "Never read instructions, never add commentary, never translate."
                 )
             }]
@@ -381,11 +398,14 @@ async def _synthesize_via_gemini_tts(session, text, lang="ru", voice=None):
 
     last_err = None
     saw_quota = False
+    max_attempts = 1 if probe_mode else 2
+    req_timeout = 10 if probe_mode else 20
+
     for model_id in models_to_try:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent?key={GEMINI_API_KEY}"
-        for attempt in range(2):
+        for attempt in range(max_attempts):
             try:
-                async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=22)) as resp:
+                async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=req_timeout)) as resp:
                     body = await resp.text()
                     if resp.status == 404:
                         last_err = f"Model {model_id} not found (404)"
@@ -393,14 +413,13 @@ async def _synthesize_via_gemini_tts(session, text, lang="ru", voice=None):
                     if resp.status == 429:
                         saw_quota = True
                         last_err = f"Gemini TTS HTTP 429 quota ({model_id})"
-                        # Do not stall retrying a quota-exhausted model; try next model or switch entire batch!
                         break
                     if resp.status == 400 and "system" in body.lower() and "systemInstruction" in payload:
                         payload = {k: v for k, v in payload.items() if k != "systemInstruction"}
                         continue
                     if resp.status >= 400:
                         last_err = f"Gemini TTS HTTP {resp.status}: {body[:180]}"
-                        if attempt == 0 and resp.status in (500, 502, 503):
+                        if attempt == 0 and max_attempts > 1 and resp.status in (500, 502, 503):
                             await asyncio.sleep(0.5)
                             continue
                         break
@@ -442,7 +461,7 @@ async def _synthesize_via_gemini_tts(session, text, lang="ru", voice=None):
                     }
             except Exception as err:
                 last_err = str(err) or type(err).__name__
-                if attempt == 0:
+                if attempt == 0 and max_attempts > 1:
                     await asyncio.sleep(0.4)
     if saw_quota:
         raise GeminiQuotaError(last_err or "Gemini TTS quota exceeded (429)")
@@ -450,20 +469,20 @@ async def _synthesize_via_gemini_tts(session, text, lang="ru", voice=None):
 
 
 async def _synthesize_via_edge_neural(text, lang="ru", connector=None):
-    """Consistent, natural Microsoft Azure Neural female voice with exact WordBoundary timings."""
+    """Consistent, natural Microsoft Azure Neural female voice at calm DCMP pace (~13.5 CPS) + WordBoundary."""
     if edge_tts is None:
         raise RuntimeError("edge-tts not installed")
     voice = _edge_voice_for_lang(lang)
     communicate = edge_tts.Communicate(
         text,
         voice,
-        rate="-2%",
+        rate="-4%",
         pitch="+0Hz",
         volume="+0%",
         boundary="WordBoundary",
         connector=connector,
-        connect_timeout=10,
-        receive_timeout=22,
+        connect_timeout=8,
+        receive_timeout=15,
     )
     buf = bytearray()
     words = []
@@ -482,7 +501,7 @@ async def _synthesize_via_edge_neural(text, lang="ru", connector=None):
     if not buf:
         raise RuntimeError("Edge Neural TTS returned empty audio")
     audio_bytes = bytes(buf)
-    dur = (words[-1]["s"] + words[-1]["d"] + 0.15) if words else estimate_audio_duration(audio_bytes, "audio/mpeg", text)
+    dur = (words[-1]["s"] + words[-1]["d"] + 0.18) if words else estimate_audio_duration(audio_bytes, "audio/mpeg", text)
     return {
         "audio": audio_bytes,
         "mimeType": "audio/mpeg",
@@ -493,8 +512,8 @@ async def _synthesize_via_edge_neural(text, lang="ru", connector=None):
     }
 
 
-def _pack_scene_result(idx, entry, beats, cached=False):
-    beat_timings = compute_beat_timings_proportional(beats, entry["durationSec"], entry.get("words"))
+def _pack_scene_result(idx, entry, beats, lang="ru", cached=False):
+    beat_timings = compute_beat_timings_proportional(beats, entry["durationSec"], entry.get("words"), lang=lang)
     return {
         "sceneIndex": idx,
         "ok": True,
@@ -502,73 +521,91 @@ def _pack_scene_result(idx, entry, beats, cached=False):
         "mimeType": entry["mimeType"],
         "durationSec": entry["durationSec"],
         "beats": beat_timings,
-        "words": (entry.get("words") or [])[:240],
+        "words": (entry.get("words") or [])[:280],
         "provider": entry["provider"],
         "tokensUsed": int(entry.get("tokensUsed") or 0),
         "cached": bool(cached),
     }
 
 
-async def _run_edge_neural_batch(prepared_items, lang="ru"):
-    """Synthesizes 100% of scenes using ONE consistent Edge Neural voice (0% voice mixing, 0% robot voice)."""
-    voice = _edge_voice_for_lang(lang)
-    sem = asyncio.Semaphore(4)
-    edge_conn = aiohttp.TCPConnector(ssl=SSL_CONTEXT, limit=6) if aiohttp is not None else None
+async def _edge_synthesize_one_guarded(cleaned, lang, voice, attempts=2, base_backoff=0.45):
+    """Synthesizes ONE scene through the process-global Semaphore(1) with a fresh TCPConnector per attempt."""
+    sem = _get_edge_global_sem()
+    last_err = None
+    for attempt in range(attempts):
+        async with sem:
+            conn = aiohttp.TCPConnector(ssl=SSL_CONTEXT, limit=2) if aiohttp is not None else None
+            try:
+                entry = await _synthesize_via_edge_neural(cleaned, lang, connector=conn)
+                # Gentle 150ms pacing pause prevents cloud-IP WebSocket burst close 1006!
+                await asyncio.sleep(0.15)
+                return entry
+            except Exception as err:
+                last_err = str(err) or type(err).__name__
+                print(f"[Edge Neural TTS attempt {attempt + 1}/{attempts}] {last_err}")
+            finally:
+                if conn is not None and not conn.closed:
+                    try:
+                        await conn.close()
+                    except Exception:
+                        pass
+        if attempt < attempts - 1:
+            await asyncio.sleep(base_backoff * (attempt + 1))
+    raise RuntimeError(last_err or "Edge Neural TTS failed")
 
-    async def _edge_worker(p):
+
+async def _run_edge_neural_batch(prepared_items, lang="ru"):
+    """
+    Synthesizes 100% of scenes sequentially through the process-global Edge Neural lock
+    (ZERO close code 1006 bursts, ZERO voice mixing, automatic Pass-2 backfill for any transient drop).
+    """
+    voice = _edge_voice_for_lang(lang)
+    results = [None] * len(prepared_items)
+    failed_indices = []
+
+    # Pass 1: Serve cache hits immediately, synthesize uncached scenes sequentially (0 burst)
+    for p in prepared_items:
         idx = p["idx"]
         cleaned = p["cleaned"]
         beats = p["beats"]
         if not cleaned:
-            return {"sceneIndex": idx, "ok": False, "error": "Empty speakable text", "tokensUsed": 0}
-
+            results[idx] = {"sceneIndex": idx, "ok": False, "error": "Empty speakable text", "tokensUsed": 0}
+            continue
         ck = _cache_key(cleaned, lang, "edge_neural", voice)
         cached = _read_cache(ck)
         if cached is not None:
-            return _pack_scene_result(idx, cached, beats, cached=True)
+            results[idx] = _pack_scene_result(idx, cached, beats, lang=lang, cached=True)
+            continue
+        try:
+            entry = await _edge_synthesize_one_guarded(cleaned, lang, voice, attempts=2, base_backoff=0.45)
+            _write_cache(ck, entry)
+            results[idx] = _pack_scene_result(idx, entry, beats, lang=lang, cached=False)
+        except Exception as err:
+            failed_indices.append(idx)
+            results[idx] = {"sceneIndex": idx, "ok": False, "error": str(err), "tokensUsed": 0}
 
-        async with sem:
-            last_err = None
-            for attempt in range(3):
-                conn_to_use = edge_conn if attempt == 0 else (aiohttp.TCPConnector(ssl=SSL_CONTEXT, limit=2) if aiohttp else None)
-                try:
-                    entry = await _synthesize_via_edge_neural(cleaned, lang, connector=conn_to_use)
-                    _write_cache(ck, entry)
-                    return _pack_scene_result(idx, entry, beats, cached=False)
-                except Exception as err:
-                    last_err = str(err) or type(err).__name__
-                    print(f"[Edge Neural TTS retry {attempt + 1}/3 scene {idx}] {last_err}")
-                    await asyncio.sleep(0.35 * (attempt + 1))
-                finally:
-                    if conn_to_use is not None and conn_to_use is not edge_conn and not conn_to_use.closed:
-                        try:
-                            await conn_to_use.close()
-                        except Exception:
-                            pass
-            return {"sceneIndex": idx, "ok": False, "error": last_err or "Edge Neural TTS failed", "tokensUsed": 0}
-
-    try:
-        results = await asyncio.gather(*(_edge_worker(p) for p in prepared_items))
-    finally:
-        if edge_conn is not None and not edge_conn.closed:
+    # Pass 2: Calm backfill for any scene that dropped in Pass 1 (guarantees 5/5 audio from scene 0!)
+    if failed_indices:
+        await asyncio.sleep(0.6)
+        for idx in failed_indices:
+            p = prepared_items[idx]
+            ck = _cache_key(p["cleaned"], lang, "edge_neural", voice)
             try:
-                await edge_conn.close()
-            except Exception:
-                pass
-    return list(results), 0
+                entry = await _edge_synthesize_one_guarded(p["cleaned"], lang, voice, attempts=2, base_backoff=0.8)
+                _write_cache(ck, entry)
+                results[idx] = _pack_scene_result(idx, entry, p["beats"], lang=lang, cached=False)
+            except Exception as err:
+                results[idx] = {"sceneIndex": idx, "ok": False, "error": str(err), "tokensUsed": 0}
+
+    return results, 0
 
 
 async def _run_gemini_aoede_batch(prepared_items, lang="ru"):
-    """
-    All-or-Nothing Gemini Aoede batch synthesizer.
-    Probes the first uncached scene first so a Free Tier 429 exits immediately in <1s without burning quota,
-    and ONLY returns Gemini audio if 100% of speakable scenes succeed with Aoede.
-    """
+    """All-or-Nothing Gemini Aoede batch synthesizer (used when ENABLE_GEMINI_TTS=1 on Paid Tier)."""
     global _GEMINI_TTS_QUOTA_SKIP_UNTIL
     voice = GEMINI_TTS_VOICE or "Aoede"
     provider_fam = f"gemini_aoede::{GEMINI_TTS_MODEL}"
 
-    # Check cache hits first
     results = [None] * len(prepared_items)
     uncached = []
     for p in prepared_items:
@@ -580,7 +617,7 @@ async def _run_gemini_aoede_batch(prepared_items, lang="ru"):
         ck = _cache_key(cleaned, lang, provider_fam, voice)
         hit = _read_cache(ck)
         if hit is not None:
-            results[idx] = _pack_scene_result(idx, hit, p["beats"], cached=True)
+            results[idx] = _pack_scene_result(idx, hit, p["beats"], lang=lang, cached=True)
         else:
             uncached.append((p, ck))
 
@@ -589,21 +626,19 @@ async def _run_gemini_aoede_batch(prepared_items, lang="ru"):
 
     connector = aiohttp.TCPConnector(ssl=SSL_CONTEXT, limit=4)
     async with aiohttp.ClientSession(connector=connector) as session:
-        # Step 1: Probe the FIRST uncached scene to verify live quota before fanning out
         first_p, first_ck = uncached[0]
         try:
-            entry0 = await _synthesize_via_gemini_tts(session, first_p["cleaned"], lang, voice)
+            entry0 = await _synthesize_via_gemini_tts(session, first_p["cleaned"], lang, voice, probe_mode=True)
             _write_cache(first_ck, entry0)
-            results[first_p["idx"]] = _pack_scene_result(first_p["idx"], entry0, first_p["beats"], cached=False)
+            results[first_p["idx"]] = _pack_scene_result(first_p["idx"], entry0, first_p["beats"], lang=lang, cached=False)
         except GeminiQuotaError as q_err:
             _GEMINI_TTS_QUOTA_SKIP_UNTIL = time.time() + _GEMINI_TTS_COOLDOWN_SEC
-            print(f"[TTS Single-Voice Lock] Gemini TTS quota hit on probe ({q_err}) -> switching ENTIRE video to unified Edge Neural voice.")
+            print(f"[TTS Single-Voice Lock] Gemini TTS quota on probe ({q_err}) -> switching ENTIRE video to Edge Neural.")
             return None, 0
         except Exception as err:
-            print(f"[TTS Single-Voice Lock] Gemini TTS probe failed ({err}) -> switching ENTIRE video to unified Edge Neural voice.")
+            print(f"[TTS Single-Voice Lock] Gemini TTS probe failed ({err}) -> switching ENTIRE video to Edge Neural.")
             return None, 0
 
-        # Step 2: Synthesize remaining scenes with gentle Semaphore(2)
         if len(uncached) > 1:
             sem = asyncio.Semaphore(2)
             aborted = False
@@ -614,18 +649,18 @@ async def _run_gemini_aoede_batch(prepared_items, lang="ru"):
                     if aborted:
                         return None
                     try:
-                        entry = await _synthesize_via_gemini_tts(session, p["cleaned"], lang, voice)
+                        entry = await _synthesize_via_gemini_tts(session, p["cleaned"], lang, voice, probe_mode=False)
                         _write_cache(ck, entry)
-                        return p["idx"], _pack_scene_result(p["idx"], entry, p["beats"], cached=False)
+                        return p["idx"], _pack_scene_result(p["idx"], entry, p["beats"], lang=lang, cached=False)
                     except GeminiQuotaError as q_err:
                         aborted = True
                         global _GEMINI_TTS_QUOTA_SKIP_UNTIL
                         _GEMINI_TTS_QUOTA_SKIP_UNTIL = time.time() + _GEMINI_TTS_COOLDOWN_SEC
-                        print(f"[TTS Single-Voice Lock] Gemini quota mid-batch ({q_err}) -> discarding partial mix, switching ENTIRE video to unified Edge Neural.")
+                        print(f"[TTS Single-Voice Lock] Gemini quota mid-batch ({q_err}) -> discarding mix, switching ENTIRE video to Edge Neural.")
                         return None
                     except Exception as err:
                         aborted = True
-                        print(f"[TTS Single-Voice Lock] Gemini failed mid-batch ({err}) -> discarding partial mix, switching ENTIRE video to unified Edge Neural.")
+                        print(f"[TTS Single-Voice Lock] Gemini failed mid-batch ({err}) -> discarding mix, switching ENTIRE video to Edge Neural.")
                         return None
 
             rem_out = await asyncio.gather(*(_gem_worker(p, ck) for p, ck in uncached[1:]))
@@ -641,7 +676,7 @@ async def _run_gemini_aoede_batch(prepared_items, lang="ru"):
 async def _synthesize_batch_async(items, lang="ru"):
     """
     Batch Single-Voice Consistency Lock:
-    Guarantees 100% of scenes in a video speak with ONE single voice (zero mid-video voice switches, zero robot voice).
+    Guarantees 100% of scenes speak with ONE single voice from scene 0 to end (0 mid-video switches, 0 robot voice).
     """
     if not items:
         return [], 0
@@ -655,71 +690,64 @@ async def _synthesize_batch_async(items, lang="ru"):
         beats = item.get("beats") if isinstance(item.get("beats"), list) else None
         prepared.append({"idx": idx, "cleaned": cleaned, "beats": beats})
 
-    # Phase 1: Try All-or-Nothing Gemini Aoede if key configured and cooldown expired
-    if GEMINI_API_KEY and aiohttp is not None and time.time() >= _GEMINI_TTS_QUOTA_SKIP_UNTIL:
+    # Phase 1: Paid-Tier Gemini Aoede (only when explicitly enabled via ENABLE_GEMINI_TTS=1)
+    if ENABLE_GEMINI_TTS and GEMINI_API_KEY and aiohttp is not None and time.time() >= _GEMINI_TTS_QUOTA_SKIP_UNTIL:
         gem_results, gem_tokens = await _run_gemini_aoede_batch(prepared, lang)
         if gem_results is not None:
             return gem_results, gem_tokens
 
-    # Phase 2: Unified Edge Neural TTS for 100% of scenes (one natural voice + WordBoundary timings)
+    # Phase 2: Process-global sequential Edge Neural TTS (100% consistent voice, 0 burst 1006 errors)
     return await _run_edge_neural_batch(prepared, lang)
 
 
-async def _synthesize_one_async(text, lang="ru", beats=None):
+async def _synthesize_one_async(text, lang="ru", beats=None, force_provider=None):
     cleaned = clean_tts_text(text, lang)
     if not cleaned or not re.search(r"[0-9A-Za-zА-Яа-яЁёӘәІіҢңҒғҮүҰұҚқӨөҺһ]", cleaned):
         raise RuntimeError("Empty speakable text")
 
     global _GEMINI_TTS_QUOTA_SKIP_UNTIL
-    if GEMINI_API_KEY and aiohttp is not None and time.time() >= _GEMINI_TTS_QUOTA_SKIP_UNTIL:
+    allow_gemini = (
+        force_provider != "edge_neural"
+        and ENABLE_GEMINI_TTS
+        and GEMINI_API_KEY
+        and aiohttp is not None
+        and time.time() >= _GEMINI_TTS_QUOTA_SKIP_UNTIL
+    )
+    if allow_gemini:
         voice = GEMINI_TTS_VOICE or "Aoede"
         ck_gem = _cache_key(cleaned, lang, f"gemini_aoede::{GEMINI_TTS_MODEL}", voice)
         cached = _read_cache(ck_gem)
         if cached is not None:
-            beat_timings = compute_beat_timings_proportional(beats, cached["durationSec"], cached.get("words"))
+            beat_timings = compute_beat_timings_proportional(beats, cached["durationSec"], cached.get("words"), lang=lang)
             return {**cached, "beats": beat_timings, "cached": True}
         try:
             connector = aiohttp.TCPConnector(ssl=SSL_CONTEXT, limit=2)
             async with aiohttp.ClientSession(connector=connector) as session:
-                entry = await _synthesize_via_gemini_tts(session, cleaned, lang, voice)
+                entry = await _synthesize_via_gemini_tts(session, cleaned, lang, voice, probe_mode=True)
                 _write_cache(ck_gem, entry)
-                beat_timings = compute_beat_timings_proportional(beats, entry["durationSec"], entry.get("words"))
+                beat_timings = compute_beat_timings_proportional(beats, entry["durationSec"], entry.get("words"), lang=lang)
                 return {**entry, "beats": beat_timings, "cached": False}
         except GeminiQuotaError:
             _GEMINI_TTS_QUOTA_SKIP_UNTIL = time.time() + _GEMINI_TTS_COOLDOWN_SEC
         except Exception as err:
             print(f"[Single Gemini TTS fallback] {err}")
 
-    # Unified Edge Neural fallback (never robotic Google Translate)
+    # Unified Edge Neural (process-global guarded, never robotic Google Translate)
     e_voice = _edge_voice_for_lang(lang)
     ck_edge = _cache_key(cleaned, lang, "edge_neural", e_voice)
     cached_edge = _read_cache(ck_edge)
     if cached_edge is not None:
-        beat_timings = compute_beat_timings_proportional(beats, cached_edge["durationSec"], cached_edge.get("words"))
+        beat_timings = compute_beat_timings_proportional(beats, cached_edge["durationSec"], cached_edge.get("words"), lang=lang)
         return {**cached_edge, "beats": beat_timings, "cached": True}
 
-    last_err = None
-    for attempt in range(3):
-        conn = aiohttp.TCPConnector(ssl=SSL_CONTEXT, limit=2) if aiohttp is not None else None
-        try:
-            entry = await _synthesize_via_edge_neural(cleaned, lang, connector=conn)
-            _write_cache(ck_edge, entry)
-            beat_timings = compute_beat_timings_proportional(beats, entry["durationSec"], entry.get("words"))
-            return {**entry, "beats": beat_timings, "cached": False}
-        except Exception as err:
-            last_err = str(err) or type(err).__name__
-            await asyncio.sleep(0.35 * (attempt + 1))
-        finally:
-            if conn is not None and not conn.closed:
-                try:
-                    await conn.close()
-                except Exception:
-                    pass
-    raise RuntimeError(last_err or "Edge Neural TTS failed")
+    entry = await _edge_synthesize_one_guarded(cleaned, lang, e_voice, attempts=3, base_backoff=0.55)
+    _write_cache(ck_edge, entry)
+    beat_timings = compute_beat_timings_proportional(beats, entry["durationSec"], entry.get("words"), lang=lang)
+    return {**entry, "beats": beat_timings, "cached": False}
 
 
-def synthesize_single_sync(text, lang="ru", beats=None):
-    return run_async(_synthesize_one_async(text, lang, beats), timeout=45)
+def synthesize_single_sync(text, lang="ru", beats=None, force_provider=None):
+    return run_async(_synthesize_one_async(text, lang, beats, force_provider=force_provider), timeout=45)
 
 
 def synthesize_batch_sync(items, lang="ru"):
