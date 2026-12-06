@@ -60,6 +60,519 @@ VALID_ICONS = {
     "spark", "scale", "cycle", "target", "doc", "code", "atom", "building",
 }
 
+# ---- Motion Scene Graph v5 Schema & Validator ----
+VALID_SG_ENGINES = {
+    "token_pipeline",
+    "attention_arcs",
+    "world_duel",
+    "flow_blueprint",
+    "cutaway_inspector",
+    "probability_race",
+    "wave_dynamics",
+    "concept_constellation",
+    "scale_fulcrum",
+    "hero_dissection",
+}
+VALID_SG_ROLES = {"burg", "teal", "indigo", "amber", "risk", "neutral", "muted", "good"}
+VALID_SG_ART_FILLS = {
+    "burg", "burg_soft", "teal", "teal_soft", "indigo", "indigo_soft",
+    "amber", "amber_soft", "risk", "risk_soft", "surface", "soft", "ink", "muted", "none",
+}
+VALID_SG_KINETICS = {
+    "spring_pop", "trim_draw", "packet_flow", "vox_highlight",
+    "counter_roll", "physics_motion", "spotlight_dim",
+}
+VALID_SG_PROPS = {
+    "brain_neural", "microchip", "token_blocks", "database_rag", "shield_lock",
+    "building_isolated", "building_cracked", "seismic_wave", "prism_light",
+    "server_rack", "network_globe", "dna_helix", "heart_organ", "molecule",
+    "atom_orbit", "balance_gavel", "coin_stack", "chart_growth", "funnel_flow",
+    "gear_system", "rocket_orbit", "book_knowledge", "compass_target",
+    "magnifying_glass", "spark_idea", "warning_alert", "clock_cycle",
+    "layers_stack", "factory_pipeline", "leaf_eco", "bridge_truss",
+    "microphone_wave", "eye_vision", "key_access", "cloud_compute", "document_page",
+}
+_SAFE_SVG_PATH_RE = re.compile(r"^[MmLlHhVvCcSsQqTtAaZz0-9.,\s+\-]+$")
+
+
+def _sg_beat(val, max_beat=4, default=0):
+    try:
+        return max(0, min(max_beat, int(val)))
+    except Exception:
+        return max(0, min(max_beat, default))
+
+
+def _sg_role(val, default="neutral"):
+    r = str(val or "").strip().lower()
+    return r if r in VALID_SG_ROLES else default
+
+
+def _sg_prop(val, default="spark_idea"):
+    p = str(val or "").strip().lower()
+    return p if p in VALID_SG_PROPS else default
+
+
+def _sg_num(val, lo, hi, default):
+    try:
+        n = float(val)
+        return max(lo, min(hi, n))
+    except Exception:
+        return default
+
+
+def _sanitize_custom_art(raw_art):
+    if not isinstance(raw_art, dict):
+        return None
+    raw_paths = raw_art.get("paths")
+    if not isinstance(raw_paths, list) or not raw_paths:
+        return None
+    clean_paths = []
+    for item in raw_paths[:10]:
+        if not isinstance(item, dict):
+            continue
+        d = re.sub(r"\s+", " ", str(item.get("d") or "").strip())
+        if len(d) < 4 or len(d) > 600 or not _SAFE_SVG_PATH_RE.match(d):
+            continue
+        fill = str(item.get("fill") or "teal_soft").strip().lower()
+        stroke = str(item.get("stroke") or "teal").strip().lower()
+        clean_paths.append({
+            "d": d,
+            "fill": fill if fill in VALID_SG_ART_FILLS else "none",
+            "stroke": stroke if stroke in VALID_SG_ART_FILLS else "ink",
+            "strokeWidth": round(_sg_num(item.get("strokeWidth"), 1.0, 8.0, 2.5), 1),
+        })
+    return {"paths": clean_paths} if clean_paths else None
+
+
+def sanitize_scene_graph(raw_sg, max_beat=4):
+    """Validates and normalizes a Skill-05 v5 Motion Scene Graph JSON object (zero raw pixel guessing, XSS-proof)."""
+    if not isinstance(raw_sg, dict):
+        return None
+    eng = str(raw_sg.get("engine") or "").strip().lower()
+    if eng not in VALID_SG_ENGINES:
+        return None
+
+    kinetics = [str(k).strip().lower() for k in (raw_sg.get("kinetics") or []) if str(k).strip().lower() in VALID_SG_KINETICS][:4]
+    if not kinetics:
+        kinetics = ["spring_pop", "trim_draw", "packet_flow"]
+
+    out = {"engine": eng, "kinetics": kinetics}
+
+    tk = raw_sg.get("takeaway")
+    if isinstance(tk, dict) and str(tk.get("text") or "").strip():
+        out["takeaway"] = {
+            "text": _clip_word_safe(tk.get("text"), 62),
+            "highlight": _clip_word_safe(tk.get("highlight") or "", 24),
+            "beat": _sg_beat(tk.get("beat"), max_beat, max(0, max_beat - 1)),
+        }
+
+    if eng == "token_pipeline":
+        tokens = []
+        for idx, t in enumerate((raw_sg.get("tokens") or [])[:5]):
+            if isinstance(t, dict) and str(t.get("label") or "").strip():
+                tokens.append({
+                    "label": _clip_word_safe(t.get("label"), 18),
+                    "sub": _clip_word_safe(t.get("sub") or "", 14),
+                    "role": _sg_role(t.get("role"), ["burg", "teal", "indigo", "amber"][idx % 4]),
+                    "beat": _sg_beat(t.get("beat"), max_beat, 1),
+                })
+        cells = []
+        for idx, c in enumerate((raw_sg.get("outputCells") or [])[:6]):
+            if isinstance(c, dict) and str(c.get("label") or "").strip():
+                cells.append({
+                    "label": _clip_word_safe(c.get("label"), 14),
+                    "role": _sg_role(c.get("role"), ["teal", "indigo", "burg"][idx % 3]),
+                    "beat": _sg_beat(c.get("beat"), max_beat, 2),
+                })
+        if len(tokens) < 2:
+            return None
+        out["inputLabel"] = _clip_word_safe(raw_sg.get("inputLabel") or "Входные данные", 24)
+        out["inputBar"] = _clip_word_safe(raw_sg.get("inputBar") or " ".join(t["label"] for t in tokens), 44)
+        out["tokens"] = tokens
+        out["outputTitle"] = _clip_word_safe(raw_sg.get("outputTitle") or "Результат обработки", 26)
+        out["outputCells"] = cells or [{"label": "0.84", "role": "teal", "beat": 2}, {"label": "−0.21", "role": "indigo", "beat": 2}, {"label": "0.95", "role": "burg", "beat": 2}, {"label": "0.42", "role": "amber", "beat": 2}]
+        out["flowNote"] = _clip_word_safe(raw_sg.get("flowNote") or "", 24)
+
+    elif eng == "attention_arcs":
+        items = []
+        item_ids = set()
+        for idx, it in enumerate((raw_sg.get("items") or [])[:6]):
+            if isinstance(it, dict) and str(it.get("label") or "").strip():
+                iid = str(it.get("id") or f"w{idx+1}")[:16]
+                item_ids.add(iid)
+                items.append({
+                    "id": iid,
+                    "label": _clip_word_safe(it.get("label"), 18),
+                    "sub": _clip_word_safe(it.get("sub") or "", 16),
+                    "role": _sg_role(it.get("role"), "burg" if idx == 0 else "neutral"),
+                    "beat": _sg_beat(it.get("beat"), max_beat, 0 if idx < 3 else 1),
+                })
+        links = []
+        for lk in (raw_sg.get("links") or [])[:4]:
+            if isinstance(lk, dict):
+                fr = str(lk.get("from") or "")
+                to = str(lk.get("to") or "")
+                if fr in item_ids and to in item_ids and fr != to:
+                    links.append({
+                        "from": fr,
+                        "to": to,
+                        "weight": round(_sg_num(lk.get("weight"), 0.15, 1.0, 0.8), 2),
+                        "label": _clip_word_safe(lk.get("label") or "", 14),
+                        "role": _sg_role(lk.get("role"), "burg"),
+                        "beat": _sg_beat(lk.get("beat"), max_beat, 2),
+                        "pulse": bool(lk.get("pulse", True)),
+                    })
+        if len(items) < 3:
+            return None
+        if not links:
+            links.append({"from": items[-1]["id"], "to": items[0]["id"], "weight": 0.9, "label": "связь", "role": "burg", "beat": 2, "pulse": True})
+        out["items"] = items
+        out["links"] = links
+
+    elif eng == "world_duel":
+        def _clean_side(side, def_title, def_prop, def_mood, def_beat):
+            s = side if isinstance(side, dict) else {}
+            pts = [_clip_word_safe(p, 38) for p in (s.get("points") or [])[:3] if str(p or "").strip()]
+            return {
+                "title": _clip_word_safe(s.get("title") or def_title, 26),
+                "prop": _sg_prop(s.get("prop"), def_prop),
+                "mood": str(s.get("mood") or def_mood).lower() if str(s.get("mood") or "").lower() in ("risk", "muted", "good", "burg") else def_mood,
+                "metric": _clip_word_safe(s.get("metric") or "", 18),
+                "points": pts or [def_title],
+                "beat": _sg_beat(s.get("beat"), max_beat, def_beat),
+            }
+        out["left"] = _clean_side(raw_sg.get("left"), "До подхода", "warning_alert", "risk", 0)
+        out["right"] = _clean_side(raw_sg.get("right"), "Новый подход", "shield_lock", "good", 1)
+
+    elif eng == "flow_blueprint":
+        nodes = []
+        node_ids = set()
+        for idx, nd in enumerate((raw_sg.get("nodes") or [])[:6]):
+            if isinstance(nd, dict) and str(nd.get("label") or "").strip():
+                nid = str(nd.get("id") or f"n{idx+1}")[:16]
+                node_ids.add(nid)
+                nodes.append({
+                    "id": nid,
+                    "label": _clip_word_safe(nd.get("label"), 22),
+                    "sub": _clip_word_safe(nd.get("sub") or "", 28),
+                    "prop": _sg_prop(nd.get("prop"), "gear_system"),
+                    "col": int(_sg_num(nd.get("col"), 0, 3, idx % 4)),
+                    "row": int(_sg_num(nd.get("row"), 0, 1, idx // 4)),
+                    "role": _sg_role(nd.get("role"), ["burg", "teal", "indigo", "amber"][idx % 4]),
+                    "beat": _sg_beat(nd.get("beat"), max_beat, min(max_beat, idx)),
+                })
+        if len(nodes) < 2:
+            return None
+        edges = []
+        for ed in (raw_sg.get("edges") or [])[:6]:
+            if isinstance(ed, dict):
+                fr = str(ed.get("from") or "")
+                to = str(ed.get("to") or "")
+                if fr in node_ids and to in node_ids and fr != to:
+                    st = str(ed.get("style") or "flow").lower()
+                    edges.append({
+                        "from": fr,
+                        "to": to,
+                        "label": _clip_word_safe(ed.get("label") or "", 18),
+                        "style": st if st in ("flow", "feedback", "branch") else "flow",
+                        "role": _sg_role(ed.get("role"), "teal"),
+                        "beat": _sg_beat(ed.get("beat"), max_beat, 1),
+                    })
+        if not edges:
+            for i in range(len(nodes) - 1):
+                edges.append({"from": nodes[i]["id"], "to": nodes[i + 1]["id"], "label": "", "style": "flow", "role": "burg", "beat": min(max_beat, i + 1)})
+        zones = []
+        for z in (raw_sg.get("zones") or [])[:2]:
+            if isinstance(z, dict) and str(z.get("label") or "").strip():
+                cols = z.get("cols") if isinstance(z.get("cols"), list) and len(z.get("cols")) >= 2 else [0, 1]
+                c0 = int(_sg_num(cols[0], 0, 3, 0))
+                c1 = int(_sg_num(cols[1], c0, 3, c0))
+                zones.append({"label": _clip_word_safe(z.get("label"), 24), "cols": [c0, c1], "role": _sg_role(z.get("role"), "teal")})
+        out["nodes"] = nodes
+        out["edges"] = edges
+        out["zones"] = zones
+
+    elif eng == "cutaway_inspector":
+        layers = []
+        for idx, ly in enumerate((raw_sg.get("layers") or [])[:4]):
+            if isinstance(ly, dict) and str(ly.get("label") or "").strip():
+                layers.append({
+                    "label": _clip_word_safe(ly.get("label"), 24),
+                    "sub": _clip_word_safe(ly.get("sub") or "", 36),
+                    "role": _sg_role(ly.get("role"), ["burg", "teal", "indigo", "amber"][idx % 4]),
+                    "beat": _sg_beat(ly.get("beat"), max_beat, idx),
+                })
+        if len(layers) < 2:
+            return None
+        mode = str(raw_sg.get("mode") or "layers").lower()
+        out["mode"] = mode if mode in ("layers", "concentric") else "layers"
+        out["coreProp"] = _sg_prop(raw_sg.get("coreProp"), "layers_stack")
+        out["coreLabel"] = _clip_word_safe(raw_sg.get("coreLabel") or layers[0]["label"], 22)
+        out["layers"] = layers
+
+    elif eng == "probability_race":
+        bars = []
+        for idx, br in enumerate((raw_sg.get("bars") or [])[:5]):
+            if isinstance(br, dict) and str(br.get("label") or "").strip():
+                val = _sg_num(br.get("value"), 1, 1000000, 50)
+                bars.append({
+                    "label": _clip_word_safe(br.get("label"), 24),
+                    "value": val,
+                    "display": _clip_word_safe(br.get("display") or str(round(val)), 14),
+                    "role": _sg_role(br.get("role"), "burg" if idx == 0 else "teal"),
+                    "winner": bool(br.get("winner", idx == 0)),
+                    "beat": _sg_beat(br.get("beat"), max_beat, min(max_beat, idx)),
+                })
+        if len(bars) < 2:
+            return None
+        out["subtitle"] = _clip_word_safe(raw_sg.get("subtitle") or "", 38)
+        out["unit"] = _clip_word_safe(raw_sg.get("unit") or "", 8)
+        out["bars"] = bars
+        out["formula"] = _clip_word_safe(raw_sg.get("formula") or "", 40)
+
+    elif eng == "wave_dynamics":
+        series = []
+        for idx, sr in enumerate((raw_sg.get("series") or [])[:2]):
+            if isinstance(sr, dict) and isinstance(sr.get("points"), list) and len(sr["points"]) >= 4:
+                pts = [round(_sg_num(p, 5, 95, 40), 1) for p in sr["points"][:10]]
+                series.append({
+                    "label": _clip_word_safe(sr.get("label") or f"Кривая {idx+1}", 22),
+                    "role": _sg_role(sr.get("role"), "burg" if idx == 0 else "teal"),
+                    "points": pts,
+                    "fill": bool(sr.get("fill", idx == 0)),
+                    "beat": _sg_beat(sr.get("beat"), max_beat, idx),
+                })
+        if not series:
+            return None
+        markers = []
+        for mk in (raw_sg.get("markers") or [])[:3]:
+            if isinstance(mk, dict) and str(mk.get("label") or "").strip():
+                markers.append({
+                    "xPct": round(_sg_num(mk.get("xPct"), 0.08, 0.92, 0.5), 2),
+                    "label": _clip_word_safe(mk.get("label"), 22),
+                    "role": _sg_role(mk.get("role"), "burg"),
+                    "beat": _sg_beat(mk.get("beat"), max_beat, 2),
+                })
+        out["xLabel"] = _clip_word_safe(raw_sg.get("xLabel") or "Время / Этап", 24)
+        out["yLabel"] = _clip_word_safe(raw_sg.get("yLabel") or "Уровень", 24)
+        out["series"] = series
+        out["markers"] = markers
+        th = raw_sg.get("threshold")
+        if isinstance(th, dict) and th.get("y") is not None:
+            out["threshold"] = {"y": round(_sg_num(th.get("y"), 10, 90, 50), 1), "label": _clip_word_safe(th.get("label") or "Порог", 20)}
+
+    elif eng == "concept_constellation":
+        nodes = []
+        nids = set()
+        for idx, nd in enumerate((raw_sg.get("nodes") or [])[:6]):
+            if isinstance(nd, dict) and str(nd.get("label") or "").strip():
+                nid = str(nd.get("id") or f"c{idx+1}")[:16]
+                nids.add(nid)
+                nodes.append({
+                    "id": nid,
+                    "label": _clip_word_safe(nd.get("label"), 20),
+                    "x": round(_sg_num(nd.get("x"), 14, 86, 20 + (idx * 13) % 66), 1),
+                    "y": round(_sg_num(nd.get("y"), 16, 84, 28 + (idx * 21) % 52), 1),
+                    "size": int(_sg_num(nd.get("size"), 1, 3, 2)),
+                    "role": _sg_role(nd.get("role"), ["burg", "teal", "indigo", "amber"][idx % 4]),
+                    "beat": _sg_beat(nd.get("beat"), max_beat, min(max_beat, idx // 2)),
+                })
+        if len(nodes) < 3:
+            return None
+        clusters = []
+        for cl in (raw_sg.get("clusters") or [])[:3]:
+            if isinstance(cl, dict) and str(cl.get("label") or "").strip():
+                clusters.append({
+                    "label": _clip_word_safe(cl.get("label"), 20),
+                    "role": _sg_role(cl.get("role"), "teal"),
+                    "cx": round(_sg_num(cl.get("cx"), 18, 82, 35), 1),
+                    "cy": round(_sg_num(cl.get("cy"), 20, 80, 50), 1),
+                    "r": round(_sg_num(cl.get("r"), 14, 32, 22), 1),
+                })
+        links = []
+        for lk in (raw_sg.get("links") or [])[:5]:
+            if isinstance(lk, dict):
+                fr, to = str(lk.get("from") or ""), str(lk.get("to") or "")
+                if fr in nids and to in nids and fr != to:
+                    links.append({
+                        "from": fr,
+                        "to": to,
+                        "label": _clip_word_safe(lk.get("label") or "", 12),
+                        "weight": round(_sg_num(lk.get("weight"), 0.2, 1.0, 0.8), 2),
+                        "beat": _sg_beat(lk.get("beat"), max_beat, 2),
+                    })
+        out["xLabel"] = _clip_word_safe(raw_sg.get("xLabel") or "Семантика", 24)
+        out["yLabel"] = _clip_word_safe(raw_sg.get("yLabel") or "Контекст", 24)
+        out["clusters"] = clusters
+        out["nodes"] = nodes
+        out["links"] = links
+
+    elif eng == "scale_fulcrum":
+        def _clean_w(arr, def_role, def_beat):
+            res = []
+            for idx, w in enumerate((arr or [])[:3]):
+                if isinstance(w, dict) and str(w.get("label") or "").strip():
+                    res.append({
+                        "label": _clip_word_safe(w.get("label"), 20),
+                        "weight": round(_sg_num(w.get("weight"), 1, 5, 2), 1),
+                        "role": _sg_role(w.get("role"), def_role),
+                        "beat": _sg_beat(w.get("beat"), max_beat, def_beat + idx),
+                    })
+            return res
+        lw = _clean_w(raw_sg.get("leftWeights"), "risk", 0)
+        rw = _clean_w(raw_sg.get("rightWeights"), "teal", 1)
+        if not lw or not rw:
+            return None
+        out["leftTitle"] = _clip_word_safe(raw_sg.get("leftTitle") or "Издержки / Риск", 22)
+        out["rightTitle"] = _clip_word_safe(raw_sg.get("rightTitle") or "Польза / Эффект", 22)
+        out["tilt"] = round(_sg_num(raw_sg.get("tilt"), -0.8, 0.8, 0.35), 2)
+        out["leftWeights"] = lw
+        out["rightWeights"] = rw
+
+    elif eng == "hero_dissection":
+        callouts = []
+        for idx, c in enumerate((raw_sg.get("callouts") or [])[:4]):
+            if isinstance(c, dict) and str(c.get("term") or "").strip():
+                side = str(c.get("side") or ("left" if idx % 2 == 0 else "right")).lower()
+                callouts.append({
+                    "side": side if side in ("left", "right") else ("left" if idx % 2 == 0 else "right"),
+                    "term": _clip_word_safe(c.get("term"), 22),
+                    "detail": _clip_word_safe(c.get("detail") or "", 34),
+                    "role": _sg_role(c.get("role"), ["burg", "teal", "indigo", "amber"][idx % 4]),
+                    "beat": _sg_beat(c.get("beat"), max_beat, min(max_beat, idx + 1)),
+                })
+        if len(callouts) < 2:
+            return None
+        out["heroProp"] = _sg_prop(raw_sg.get("heroProp"), "brain_neural")
+        custom_art = _sanitize_custom_art(raw_sg.get("customArt"))
+        if custom_art:
+            out["customArt"] = custom_art
+        out["heroLabel"] = _clip_word_safe(raw_sg.get("heroLabel") or "Главный объект", 24)
+        out["heroSub"] = _clip_word_safe(raw_sg.get("heroSub") or "", 32)
+        out["callouts"] = callouts
+
+    return out
+
+
+def _build_local_scene_graph(sc, idx, glossary):
+    """Synthesizes rich v5 sceneGraph objects in local/offline fallback mode so SceneCompiler always runs."""
+    title = _clip_word_safe(sc.get("title") or f"Тема {idx+1}", 26)
+    beats = sc.get("beats") or [title]
+    g_list = glossary or []
+    engines = ["attention_arcs", "token_pipeline", "world_duel", "flow_blueprint", "probability_race", "hero_dissection"]
+    eng = engines[idx % len(engines)]
+
+    if eng == "attention_arcs":
+        words = [g["term"] for g in g_list[:4]] or ["Вход", "Контекст", "Анализ", "Вывод"]
+        while len(words) < 4:
+            words.append(f"Узел {len(words)+1}")
+        return sanitize_scene_graph({
+            "engine": "attention_arcs",
+            "kinetics": ["spring_pop", "trim_draw", "packet_flow"],
+            "items": [
+                {"id": f"w{i+1}", "label": _clip_word_safe(w, 16), "sub": "фокус" if i == 0 else "", "role": ["burg", "teal", "indigo", "amber"][i % 4], "beat": 0 if i < 2 else 1}
+                for i, w in enumerate(words[:5])
+            ],
+            "links": [
+                {"from": "w4", "to": "w1", "weight": 0.94, "label": "94%", "role": "burg", "beat": 1, "pulse": True},
+                {"from": "w3", "to": "w2", "weight": 0.68, "label": "68%", "role": "teal", "beat": 2, "pulse": True},
+            ],
+            "takeaway": {"text": _clip_word_safe(beats[-1], 56), "highlight": _clip_word_safe(words[0], 18), "beat": 2},
+        }, max_beat=max(2, len(beats) - 1))
+
+    if eng == "token_pipeline":
+        toks = [g["term"] for g in g_list[:4]]
+        while len(toks) < 3:
+            toks.append(f"Блок {len(toks)+1}")
+        return sanitize_scene_graph({
+            "engine": "token_pipeline",
+            "kinetics": ["spring_pop", "trim_draw", "packet_flow"],
+            "inputLabel": "Входной поток",
+            "inputBar": _clip_word_safe(title, 38),
+            "tokens": [
+                {"label": _clip_word_safe(t, 15), "sub": f"#{1024 + i * 37}", "role": ["burg", "teal", "indigo", "amber"][i % 4], "beat": 1}
+                for i, t in enumerate(toks[:4])
+            ],
+            "outputTitle": "Векторное представление",
+            "outputCells": [
+                {"label": "0.92", "role": "burg", "beat": 2},
+                {"label": "0.41", "role": "teal", "beat": 2},
+                {"label": "−0.18", "role": "indigo", "beat": 2},
+                {"label": "0.87", "role": "amber", "beat": 2},
+            ],
+            "flowNote": "Кодирование",
+            "takeaway": {"text": _clip_word_safe(beats[-1], 56), "highlight": _clip_word_safe(toks[0], 18), "beat": 2},
+        }, max_beat=max(2, len(beats) - 1))
+
+    if eng == "world_duel":
+        return sanitize_scene_graph({
+            "engine": "world_duel",
+            "kinetics": ["spring_pop", "physics_motion", "vox_highlight"],
+            "left": {
+                "title": "Классический подход",
+                "prop": "warning_alert",
+                "mood": "risk",
+                "metric": "Высокий риск",
+                "points": [_clip_word_safe(beats[0], 34), "Ограниченный контекст"],
+                "beat": 0,
+            },
+            "right": {
+                "title": _clip_word_safe(title, 24),
+                "prop": "shield_lock",
+                "mood": "good",
+                "metric": "+85% точность",
+                "points": [_clip_word_safe(beats[-1], 34), "Проверенный системный результат"],
+                "beat": 1,
+            },
+            "takeaway": {"text": _clip_word_safe(beats[-1], 56), "highlight": "точность", "beat": 2},
+        }, max_beat=max(2, len(beats) - 1))
+
+    if eng == "flow_blueprint":
+        return sanitize_scene_graph({
+            "engine": "flow_blueprint",
+            "kinetics": ["spring_pop", "trim_draw", "packet_flow"],
+            "nodes": [
+                {"id": "n1", "label": "Источник", "sub": "Материалы курса", "prop": "document_page", "col": 0, "row": 0, "role": "indigo", "beat": 0},
+                {"id": "n2", "label": _clip_word_safe(g_list[0]["term"] if g_list else "Анализ", 18), "sub": "Поиск и отбор", "prop": "database_rag", "col": 1, "row": 0, "role": "teal", "beat": 1},
+                {"id": "n3", "label": "Синтез", "sub": "Точный ответ", "prop": "brain_neural", "col": 2, "row": 0, "role": "burg", "beat": 2},
+            ],
+            "edges": [
+                {"from": "n1", "to": "n2", "label": "индекс", "style": "flow", "role": "teal", "beat": 1},
+                {"from": "n2", "to": "n3", "label": "факты", "style": "flow", "role": "burg", "beat": 2},
+            ],
+            "takeaway": {"text": _clip_word_safe(beats[-1], 56), "highlight": "", "beat": 2},
+        }, max_beat=max(2, len(beats) - 1))
+
+    if eng == "probability_race":
+        labels = [g["term"] for g in g_list[:4]] or ["Ключевой фактор", "Поддержка", "Контекст", "Фон"]
+        vals = [86, 64, 42, 24]
+        return sanitize_scene_graph({
+            "engine": "probability_race",
+            "kinetics": ["spring_pop", "counter_roll", "vox_highlight"],
+            "subtitle": _clip_word_safe(title, 34),
+            "unit": "%",
+            "bars": [
+                {"label": _clip_word_safe(lbl, 20), "value": vals[i], "display": f"{vals[i]}%", "role": ["burg", "teal", "indigo", "amber"][i % 4], "winner": i == 0, "beat": min(2, i)}
+                for i, lbl in enumerate(labels[:4])
+            ],
+            "formula": _clip_word_safe(beats[0], 38),
+        }, max_beat=max(2, len(beats) - 1))
+
+    return sanitize_scene_graph({
+        "engine": "hero_dissection",
+        "kinetics": ["spring_pop", "trim_draw", "vox_highlight"],
+        "heroProp": "brain_neural",
+        "heroLabel": title,
+        "heroSub": "Ключевая модель темы",
+        "callouts": [
+            {"side": "left" if i % 2 == 0 else "right", "term": _clip_word_safe(g["term"], 18), "detail": _clip_word_safe(g["plain"], 30), "role": ["burg", "teal", "indigo", "amber"][i % 4], "beat": min(2, i)}
+            for i, g in enumerate(g_list[:4])
+        ] or [
+            {"side": "left", "term": "Структура", "detail": _clip_word_safe(beats[0], 28), "role": "burg", "beat": 0},
+            {"side": "right", "term": "Практика", "detail": _clip_word_safe(beats[-1], 28), "role": "teal", "beat": 1},
+        ],
+    }, max_beat=max(2, len(beats) - 1))
+
 
 def _extract_highlight_keyword(beat, glossary_terms):
     b_str = str(beat or "").strip()
@@ -661,6 +1174,8 @@ def _normalize_package(course_title_hint, output_lang, kg, notes_mm, video_out, 
         else:
             svg_clean = sanitize_svg_markup(sc.get("svgMarkup") or sc.get("svg"), s_idx)
 
+        sg_clean = sanitize_scene_graph(sc.get("sceneGraph"), max_beat=max(1, len(beats) - 1))
+
         dur_est = round(max(10.0, min(34.0, len(narration) / 13.0 + 1.6)), 1)
         scenes.append({
             "id": str(sc.get("id") or f"scene_{s_idx+1}"),
@@ -675,6 +1190,7 @@ def _normalize_package(course_title_hint, output_lang, kg, notes_mm, video_out, 
             "durationSec": dur_est,
             "visualBrief": str(sc.get("visualBrief") or "").strip()[:600],
             "termCallouts": term_callouts,
+            "sceneGraph": sg_clean,
             "svgMarkup": svg_clean,
             "visual": vis,
         })
@@ -713,7 +1229,7 @@ def _normalize_package(course_title_hint, output_lang, kg, notes_mm, video_out, 
         })
 
     return {
-        "version": 4,
+        "version": 5,
         "courseTitle": course_title,
         "domain": domain,
         "outputLang": lang,
@@ -735,8 +1251,9 @@ def _normalize_package(course_title_hint, output_lang, kg, notes_mm, video_out, 
                 "02_notes_mindmap.md",
                 "03_video_director.md",
                 "04_quiz_master.md",
-                "05_svg_animator.md",
+                "05_motion_scene_graph.md",
             ],
+            "sceneGraphsGenerated": sum(1 for sc in scenes if sc.get("sceneGraph")),
             "svgScenesGenerated": sum(1 for sc in scenes if sc.get("svgMarkup")),
             "tokensInput": int(usage_totals.get("input", 0)),
             "tokensOutput": int(usage_totals.get("output", 0)),
@@ -1012,6 +1529,9 @@ def _build_local_fallback_package(course_title, lecture_text, glossary_text, out
                 "hint": f"Вспомните роль «{g['term']}» в теме «{kg['courseTitle']}».",
             })
 
+    for i, sc in enumerate(scenes):
+        sc["sceneGraph"] = _build_local_scene_graph(sc, i, glossary)
+
     return _normalize_package(
         course_title,
         lang,
@@ -1144,6 +1664,84 @@ async def _generate_scene_svgs_chunked(session, raw_scenes, lang="ru", preferred
     return svg_map, tok
 
 
+async def _generate_scene_graphs_chunked(session, raw_scenes, lang="ru", preferred_model=None):
+    """
+    STAGE 3 (v5): Skill 05 Motion Scene Graph Art Director in 1 call (<=4 scenes) or 2 parallel chunks (5-6 scenes).
+    Compact strict JSON (~500 tokens/scene) on the already-proven fast model -> 6-10s total, 0% overlap!
+    """
+    if not isinstance(raw_scenes, list) or not raw_scenes:
+        return {}, {"input": 0, "output": 0, "total": 0}
+
+    sys_05 = load_skill_prompt("05_motion_scene_graph.md", lang)
+    trimmed = raw_scenes[:6]
+    if len(trimmed) <= 4:
+        chunks = [list(enumerate(trimmed))]
+    else:
+        mid = (len(trimmed) + 1) // 2
+        chunks = [list(enumerate(trimmed[:mid])), list(enumerate(trimmed[mid:], start=mid))]
+
+    async def _run_chunk(chunk_items, delay_sec=0.0):
+        if delay_sec > 0:
+            await asyncio.sleep(delay_sec)
+        expected_ids = [idx for idx, _ in chunk_items]
+        payload = [
+            {
+                "sceneIndex": idx,
+                "title": str(sc.get("title") or f"Сцена {idx+1}")[:60],
+                "beats": [str(b)[:84] for b in (sc.get("beats") or [])[:5]],
+                "visualBrief": str(sc.get("visualBrief") or sc.get("title") or "")[:450],
+                "termCallouts": (sc.get("termCallouts") or [])[:3],
+            }
+            for idx, sc in chunk_items
+        ]
+        user_p = (
+            f"Design {len(payload)} varied, subject-specific Motion Scene Graphs (NEVER repeat the same engine on adjacent scenes!).\n"
+            f"{json.dumps(payload, ensure_ascii=False)}"
+        )
+        parsed, u = await _call_gemini_json(
+            session,
+            sys_05,
+            user_p,
+            temperature=0.42,
+            max_output_tokens=6144,
+            fast_only=True,
+            no_thinking=True,
+            req_timeout=22,
+            preferred_model=preferred_model,
+        )
+        return expected_ids, parsed, u
+
+    sg_map = {}
+    tok = {"input": 0, "output": 0, "total": 0}
+    try:
+        tasks = [_run_chunk(ch, delay_sec=i * 0.15) for i, ch in enumerate(chunks)]
+        results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=26.0)
+        for res in results:
+            if isinstance(res, Exception) or not isinstance(res, tuple):
+                print(f"[Skill 05 SceneGraph chunk fallback] {res}")
+                continue
+            expected_ids, parsed, u = res
+            tok["input"] += int(u.get("input") or 0)
+            tok["output"] += int(u.get("output") or 0)
+            tok["total"] += int(u.get("total") or 0)
+            items = (parsed.get("sceneGraphs") or parsed.get("scenes") or []) if isinstance(parsed, dict) else []
+            for pos, item in enumerate(items):
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    s_idx = int(item.get("sceneIndex"))
+                except Exception:
+                    s_idx = expected_ids[pos] if pos < len(expected_ids) else pos
+                beats_n = len((raw_scenes[s_idx].get("beats") or [])) if 0 <= s_idx < len(raw_scenes) else 5
+                clean = sanitize_scene_graph(item, max_beat=max(1, beats_n - 1))
+                if clean:
+                    sg_map[s_idx] = clean
+    except Exception as err:
+        print(f"[Skill 05 SceneGraph stage timeout/fallback] {err}")
+
+    return sg_map, tok
+
+
 async def _generate_package_async(course_title, lecture_text, glossary_text="", output_lang="ru"):
     clean_text = str(lecture_text or "").strip()[:MAX_INPUT_CHARS]
     clean_gloss = str(glossary_text or "").strip()[:6000]
@@ -1194,13 +1792,16 @@ async def _generate_package_async(course_title, lecture_text, glossary_text="", 
         video_out, u3 = res_03
         quiz_out, u4 = res_04
 
-        # STAGE 3: Skill 05 — Parallel 2-Scene Raw-SVG Animator on proven fast model (hard 34s cap, graceful Canvas fallback)
+        # STAGE 3 (v5): Skill 05 Motion Scene Graph Art Director (fast compact JSON -> Editorial Layout Compiler!)
         raw_scenes = video_out.get("scenes") if isinstance(video_out.get("scenes"), list) else []
-        svg_map, u5 = await _generate_scene_svgs_chunked(session, raw_scenes, lang, preferred_model=u3.get("model") or proven_model)
+        sg_map, u5 = await _generate_scene_graphs_chunked(session, raw_scenes, lang, preferred_model=u3.get("model") or proven_model)
+        glossary_list = kg.get("glossary") if isinstance(kg.get("glossary"), list) else []
         for s_idx, sc in enumerate(raw_scenes):
-            if isinstance(sc, dict) and s_idx in svg_map:
-                sc["svgMarkup"] = svg_map[s_idx]
-                sc["_svgSanitized"] = True
+            if isinstance(sc, dict):
+                if s_idx in sg_map:
+                    sc["sceneGraph"] = sg_map[s_idx]
+                else:
+                    sc["sceneGraph"] = _build_local_scene_graph(sc, s_idx, glossary_list)
 
         usage_totals = {
             "input": u1["input"] + u2["input"] + u3["input"] + u4["input"] + u5["input"],
@@ -1217,13 +1818,13 @@ async def _generate_package_async(course_title, lecture_text, glossary_text="", 
             quiz_out,
             usage_totals,
             u1["model"],
-            "gemini_v4_svg_skills",
+            "gemini_v5_scene_graph",
             clean_text,
         )
 
 
 def compute_content_hash(course_title, lecture_text, glossary_text, output_lang):
-    raw = f"v4s::{output_lang}::{str(course_title or '').strip()}::{str(glossary_text or '').strip()}::{str(lecture_text or '').strip()}"
+    raw = f"v5::{output_lang}::{str(course_title or '').strip()}::{str(glossary_text or '').strip()}::{str(lecture_text or '').strip()}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 

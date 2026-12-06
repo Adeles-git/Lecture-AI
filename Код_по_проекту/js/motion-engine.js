@@ -412,47 +412,57 @@ window.LectureMotionEngine = class LectureMotionEngine {
         indigoSoft: "rgba(129, 140, 248, 0.18)",
         coralRisk: "#F87171",
         coralSoft: "rgba(248, 113, 113, 0.18)",
-        captionBg: "rgba(0, 0, 0, 0.94)",
-        captionBorder: "rgba(255, 255, 255, 0.28)",
+        captionBg: "rgba(9, 9, 11, 0.96)",
+        captionBorder: "rgba(255, 255, 255, 0.34)",
         captionInk: "#FFFFFF",
         captionHighlight: "#FDE047",
+        captionPillBg: "#FDE047",
+        captionPillInk: "#09090B",
+        captionPillLine: "#FDE047",
+        captionTrack: "rgba(255, 255, 255, 0.18)",
+        captionDotMuted: "rgba(255, 255, 255, 0.30)",
       };
     }
     return {
       isDark: false,
-      bgTop: "#FAF8F4",
-      bgBot: "#F1EDE6",
-      glowA: "rgba(217, 79, 112, 0.085)",
-      glowB: "rgba(15, 118, 110, 0.075)",
-      dotGrid: "rgba(28, 25, 23, 0.055)",
+      bgTop: "#FCFDFE",
+      bgBot: "#F1F4F9",
+      glowA: "rgba(110, 29, 46, 0.055)",
+      glowB: "rgba(15, 118, 110, 0.055)",
+      dotGrid: "rgba(15, 35, 75, 0.055)",
       surface: "#FFFFFF",
-      surfaceSoft: "#F5F2EC",
-      surfaceStroke: "rgba(28, 25, 23, 0.11)",
-      shadow: "rgba(28, 25, 23, 0.095)",
-      ink: "#1C1917",
-      inkSecondary: "#44403C",
-      inkMuted: "#6B6560",
-      // 25% Brand DNA: lifted, warm editorial burgundy (never gloomy!)
-      burgundy: "#8C233D",
-      burgundyLight: "#D94F70",
+      surfaceSoft: "#EEF0F4",
+      surfaceStroke: "rgba(15, 35, 75, 0.10)",
+      shadow: "rgba(15, 35, 75, 0.085)",
+      ink: "#16181D",
+      inkSecondary: "#3B4252",
+      inkMuted: "#646C7C",
+      // 25% Brand DNA: Noble Burgundy on Cool Pearl
+      burgundy: "#6E1D2E",
+      burgundyLight: "#9D2B43",
       burgundySoft: "#FBECEF",
-      burgundyBorder: "rgba(140, 35, 61, 0.32)",
-      // Complementary fresh daylight companions (Kurzgesagt / Vox / Yum Yum)
+      burgundyBorder: "rgba(110, 29, 46, 0.28)",
+      // Complementary fresh daylight companions (Kurzgesagt / Vox)
       teal: "#0F766E",
       tealLight: "#14B8A6",
-      tealSoft: "#E6F5F3",
+      tealSoft: "#E6F6F4",
       amber: "#D97706",
       amberMarker: "rgba(253, 224, 71, 0.56)",
       amberSoft: "#FEF3C7",
       indigo: "#3730A3",
-      indigoSoft: "#EEF2FF",
+      indigoSoft: "#ECEEFE",
       coralRisk: "#DC2626",
       coralSoft: "#FEE2E2",
-      // High-contrast DHH subtitle dock
-      captionBg: "rgba(24, 22, 24, 0.94)",
-      captionBorder: "rgba(255, 255, 255, 0.14)",
-      captionInk: "#FFFFFF",
-      captionHighlight: "#FDE68A",
+      // NEW Light Frosted-Editorial Pearl DHH Subtitle Dock (17.7:1 WCAG AAA contrast!)
+      captionBg: "rgba(255, 255, 255, 0.96)",
+      captionBorder: "rgba(15, 35, 75, 0.13)",
+      captionInk: "#16181D",
+      captionHighlight: "#6E1D2E",
+      captionPillBg: "#FEF3C7",
+      captionPillInk: "#581123",
+      captionPillLine: "#D97706",
+      captionTrack: "rgba(15, 35, 75, 0.07)",
+      captionDotMuted: "rgba(15, 35, 75, 0.20)",
     };
   }
 
@@ -796,15 +806,19 @@ window.LectureMotionEngine = class LectureMotionEngine {
       for (let i = 0; i < sc.beatTimings.length; i++) {
         if (localTime <= sc.beatTimings[i].end || i === sc.beatTimings.length - 1) {
           const bt = sc.beatTimings[i];
-          const bp = LectureMotionEngine.clamp((localTime - bt.start) / Math.max(0.3, bt.dur));
-          return { index: i, total: beats.length, text: beats[i], keyword: kws[i] || "", progress: bp };
+          const elapsed = Math.max(0, localTime - bt.start);
+          const bp = LectureMotionEngine.clamp(elapsed / Math.max(0.3, bt.dur));
+          return { index: i, total: beats.length, text: beats[i], keyword: kws[i] || "", progress: bp, elapsed };
         }
       }
     }
-    const ratio = LectureMotionEngine.clamp(localTime / Math.max(0.5, sc.durationSec));
+    const dur = Math.max(0.5, sc.durationSec);
+    const ratio = LectureMotionEngine.clamp(localTime / dur);
     const idx = Math.min(beats.length - 1, Math.floor(ratio * beats.length));
+    const slotDur = dur / beats.length;
+    const elapsed = Math.max(0, localTime - idx * slotDur);
     const localP = ratio * beats.length - idx;
-    return { index: idx, total: beats.length, text: beats[idx], keyword: kws[idx] || "", progress: LectureMotionEngine.clamp(localP) };
+    return { index: idx, total: beats.length, text: beats[idx], keyword: kws[idx] || "", progress: LectureMotionEngine.clamp(localP), elapsed };
   }
 
   // ---- Main Frame Renderer ----
@@ -899,8 +913,10 @@ window.LectureMotionEngine = class LectureMotionEngine {
     }
     ctx.restore();
 
-    // 3. Main Visual Explainer Stage (Skill-Generated Animated SVG OR Fallback Procedural Canvas)
-    const hasSkillSvg = Boolean(sc.svgMarkup);
+    // 3. Main Visual Explainer Stage (v5 Motion Scene Graph Compiler -> Legacy v4 SVG -> v3 Fallback)
+    const hasSceneGraph = Boolean(sc.sceneGraph && window.LectureSceneCompiler);
+    const hasSkillSvg = !hasSceneGraph && Boolean(sc.svgMarkup);
+
     if (hasSkillSvg && !this.isExporting && this.svgLayer) {
       this._syncSvgStage(sc, info.index, beat.index, sceneAlpha);
     } else {
@@ -909,7 +925,23 @@ window.LectureMotionEngine = class LectureMotionEngine {
       }
       ctx.save();
       ctx.globalAlpha = sceneAlpha;
-      if (hasSkillSvg && this.isExporting && sc._exportBitmaps && sc._exportBitmaps.length) {
+      if (hasSceneGraph) {
+        if (!this.reducedMotion) {
+          const camZoom = 1 + LectureMotionEngine.easeInOutCubic(p) * 0.016;
+          ctx.translate(W / 2, 320);
+          ctx.scale(camZoom, camZoom);
+          ctx.translate(-W / 2, -320);
+        }
+        window.LectureSceneCompiler.renderSceneGraph(ctx, sc, {
+          activeBeat: beat.index,
+          beatElapsed: beat.elapsed,
+          t,
+          localTime: info.localTime,
+          progress: p,
+          highContrast: this.highContrast,
+          reduced: this.reducedMotion,
+        });
+      } else if (hasSkillSvg && this.isExporting && sc._exportBitmaps && sc._exportBitmaps.length) {
         const bmp = sc._exportBitmaps[Math.min(sc._exportBitmaps.length - 1, beat.index)];
         if (bmp) {
           if (!this.reducedMotion) {
@@ -992,6 +1024,18 @@ window.LectureMotionEngine = class LectureMotionEngine {
       }
       this.svgLayer.replaceChildren(el);
       this._mountedSvgSceneIdx = sceneIdx;
+      // Defensive auto-framing for legacy saved v4 SVGs that drew too small inside 1280x528
+      try {
+        const bb = el.getBBox();
+        if (bb && bb.width > 120 && bb.height > 80 && (bb.width < 920 || bb.height < 360)) {
+          const padX = 44;
+          const padY = 20;
+          el.setAttribute(
+            "viewBox",
+            `${Math.max(0, bb.x - padX).toFixed(1)} ${Math.max(0, bb.y - padY).toFixed(1)} ${(bb.width + padX * 2).toFixed(1)} ${(bb.height + padY * 2).toFixed(1)}`
+          );
+        }
+      } catch (_) {}
     }
     this.svgLayer.classList.remove("hidden");
     this.svgLayer.style.opacity = String(sceneAlpha.toFixed(3));
@@ -2427,43 +2471,70 @@ window.LectureMotionEngine = class LectureMotionEngine {
   }
 
   // =========================================================================
-  // DHH SUBTITLE DOCK (Dynamic Height for A / A+ / A++, Top-Right Beat Dots!)
+  // DHH SUBTITLE DOCK v5 (Light Frosted Pearl 17.7:1 WCAG AAA — ZERO Heavy Black Box!)
   // =========================================================================
   _renderSubtitleDock(ctx, beat, pal) {
     const W = this.W;
     const H = this.H;
-    const dockH = this.subtitleScale === "xl" ? 128 : (this.subtitleScale === "l" ? 120 : 114);
-    const y = H - dockH - 12;
+    const dockH = this.subtitleScale === "xl" ? 124 : (this.subtitleScale === "l" ? 116 : 108);
+    const y = H - dockH - 10;
+    const x = 44;
+    const dw = W - 88;
 
     ctx.save();
-    this._withPaperShadow(ctx, pal, 1.1, () => {
-      this._roundRect(ctx, 44, y, W - 88, dockH, 16);
+    this._withPaperShadow(ctx, pal, 1.15, () => {
+      this._roundRect(ctx, x, y, dw, dockH, 16);
       ctx.fillStyle = pal.captionBg;
       ctx.fill();
     });
-    this._roundRect(ctx, 44, y, W - 88, dockH, 16);
+    this._roundRect(ctx, x, y, dw, dockH, 16);
     ctx.strokeStyle = pal.captionBorder;
     ctx.lineWidth = 1.4;
     ctx.stroke();
 
-    // Top-right beat dots (zero collision with 30px XL Line 2 descenders or amber underline!)
+    // Subtle specular top bevel on light pearl card
+    if (!pal.isDark) {
+      ctx.strokeStyle = "rgba(255,255,255,0.9)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(x + 16, y + 1.2);
+      ctx.lineTo(x + dw - 16, y + 1.2);
+      ctx.stroke();
+    }
+
+    // Editorial Noble Burgundy left accent spine (4px)
+    this._roundRect(ctx, x + 12, y + 20, 4.5, dockH - 32, 3);
+    ctx.fillStyle = pal.burgundy;
+    ctx.fill();
+
+    // Top-right beat dots (zero collision with 30px XL text!)
     const totalBeats = Math.max(1, Math.min(6, beat.total || 3));
     const dotsRightX = W - 64;
     for (let bi = 0; bi < totalBeats; bi++) {
-      const dx = dotsRightX - (totalBeats - 1 - bi) * 12;
-      ctx.beginPath();
-      ctx.arc(dx, y + 12, bi === beat.index ? 3.5 : 2.4, 0, Math.PI * 2);
-      ctx.fillStyle = bi === beat.index ? pal.captionHighlight : "rgba(255,255,255,0.28)";
-      ctx.fill();
+      const dx = dotsRightX - (totalBeats - 1 - bi) * 14;
+      const isCur = bi === beat.index;
+      if (isCur) {
+        this._roundRect(ctx, dx - 7, y + 9, 14, 5, 2.5);
+        ctx.fillStyle = pal.captionHighlight;
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(dx, y + 11.5, 2.6, 0, Math.PI * 2);
+        ctx.fillStyle = bi < beat.index ? pal.teal : pal.captionDotMuted;
+        ctx.fill();
+      }
     }
 
-    // Smooth beat reading progress bar along top edge (stopping cleanly left of beat dots)
-    const progMaxW = W - 134 - totalBeats * 12;
-    const progGrad = ctx.createLinearGradient(60, 0, 60 + progMaxW, 0);
-    progGrad.addColorStop(0, pal.burgundyLight);
-    progGrad.addColorStop(1, pal.captionHighlight);
+    // Quiet beat reading progress bar along top edge
+    const progMaxW = W - 150 - totalBeats * 14;
+    this._roundRect(ctx, 64, y + 10, progMaxW, 3, 1.5);
+    ctx.fillStyle = pal.captionTrack;
+    ctx.fill();
+    const progGrad = ctx.createLinearGradient(64, 0, 64 + progMaxW, 0);
+    progGrad.addColorStop(0, pal.burgundy);
+    progGrad.addColorStop(1, pal.teal);
     ctx.fillStyle = progGrad;
-    this._roundRect(ctx, 60, y + 10, progMaxW * beat.progress, 3.5, 2);
+    this._roundRect(ctx, 64, y + 10, progMaxW * beat.progress, 3, 1.5);
     ctx.fill();
 
     // Unified A / A+ / A++ DHH font scale (M=22px, L=26px, XL=30px)
@@ -2472,7 +2543,7 @@ window.LectureMotionEngine = class LectureMotionEngine {
     ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, 'Inter', sans-serif`;
     ctx.textBaseline = "top";
 
-    const lines = this._wrapText(ctx, beat.text || "", W - 144, 2);
+    const lines = this._wrapText(ctx, beat.text || "", W - 156, 2);
     const totalTextH = lines.length * lineH;
     const startY = y + 18 + Math.round((dockH - 22 - totalTextH) / 2);
     const kw = String(beat.keyword || "").trim();
@@ -2481,7 +2552,7 @@ window.LectureMotionEngine = class LectureMotionEngine {
     lines.forEach((ln, idx) => {
       const ly = startY + idx * lineH;
       const lineW = ctx.measureText(ln).width;
-      const lineStartX = W / 2 - lineW / 2;
+      const lineStartX = W / 2 - lineW / 2 + 4;
       const lowLn = ln.toLowerCase();
       const matchIdx = kwLow.length >= 3 ? lowLn.indexOf(kwLow) : -1;
 
@@ -2490,23 +2561,39 @@ window.LectureMotionEngine = class LectureMotionEngine {
         const match = ln.slice(matchIdx, matchIdx + kw.length);
         const after = ln.slice(matchIdx + kw.length);
         const wBefore = ctx.measureText(before).width;
+        ctx.save();
+        ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, 'Inter', sans-serif`;
         const wMatch = ctx.measureText(match).width;
+        ctx.restore();
+        const wAfter = ctx.measureText(after).width;
+        const pillPad = 5;
+        const totalLineW = wBefore + (before ? pillPad : 0) + wMatch + (after ? pillPad : 0) + wAfter;
+        const adjStartX = W / 2 - totalLineW / 2 + 4;
+        const matchX = adjStartX + wBefore + (before ? pillPad : 0);
+
+        // Vox Sunlit Amber Pill (12.4:1 contrast in Light, 15.6:1 in HC!)
+        this._roundRect(ctx, matchX - 6, ly - 3, wMatch + 12, fontSize + 7, 7);
+        ctx.fillStyle = pal.captionPillBg;
+        ctx.fill();
+        ctx.fillStyle = pal.captionPillLine;
+        ctx.fillRect(matchX - 2, ly + fontSize + 2, wMatch + 4, 2);
 
         ctx.textAlign = "left";
         ctx.fillStyle = pal.captionInk;
-        ctx.fillText(before, lineStartX, ly);
+        ctx.fillText(before, adjStartX, ly);
 
-        ctx.fillStyle = pal.captionHighlight;
-        ctx.fillText(match, lineStartX + wBefore, ly);
-        ctx.fillStyle = "rgba(253, 230, 138, 0.45)";
-        ctx.fillRect(lineStartX + wBefore, ly + fontSize + 2, wMatch, 2.5);
+        ctx.save();
+        ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, 'Inter', sans-serif`;
+        ctx.fillStyle = pal.captionPillInk;
+        ctx.fillText(match, matchX, ly);
+        ctx.restore();
 
         ctx.fillStyle = pal.captionInk;
-        ctx.fillText(after, lineStartX + wBefore + wMatch, ly);
+        ctx.fillText(after, matchX + wMatch + (after ? pillPad : 0), ly);
       } else {
         ctx.textAlign = "center";
         ctx.fillStyle = pal.captionInk;
-        ctx.fillText(ln, W / 2, ly);
+        ctx.fillText(ln, W / 2 + 4, ly);
       }
     });
     ctx.restore();

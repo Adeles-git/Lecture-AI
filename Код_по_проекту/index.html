@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <meta name="theme-color" content="#f7f6f2" />
+  <meta name="theme-color" content="#f7f8fa" />
   <link rel="manifest" href="/manifest.json" />
   <title>Lecture AI — 2D-видео, конспект, Mind Map и тест по лекции</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -383,13 +383,14 @@
         </div>
       </div>
 
-      <!-- ВКЛАДКА 2: СТРУКТУРНЫЙ КОНСПЕКТ -->
+      <!-- ВКЛАДКА 2: СТРУКТУРНЫЙ КОНСПЕКТ (независимый внутренний скролл двух колонок) -->
       <div class="result-panel" id="tab-notes">
         <div class="notes-toolbar no-print">
           <div class="view-mode-switch">
             <button type="button" class="btn-mode btn-notes-mode active" data-notes-mode="ready">Конспект</button>
             <button type="button" class="btn-mode btn-notes-mode" data-notes-mode="original">Оригинал</button>
           </div>
+          <span class="notes-meta-hint" id="notesMetaHint"></span>
         </div>
 
         <div class="notes-grid">
@@ -397,7 +398,7 @@
           <aside class="glossary-sidebar">
             <div class="glossary-sidebar-header">
               <div class="glossary-head-top">
-                <h3>Словарь терминов</h3>
+                <h3>Словарь терминов <span class="glossary-count-pill mono-num" id="glossaryCountBadge">0</span></h3>
                 <button type="button" class="btn-outline-sm" id="btnToggleFlashcards">Карточки</button>
               </div>
               <input type="search" id="glossarySearchInput" class="form-control mt-6 no-print" placeholder="Поиск термина..." aria-label="Поиск по словарю" />
@@ -408,23 +409,27 @@
         </div>
       </div>
 
-      <!-- ВКЛАДКА 3: MIND MAP НА ВСЮ ОБЛАСТЬ -->
+      <!-- ВКЛАДКА 3: MIND MAP В 1 ОКНО (парящие HUD-пилюли внутри холста, 0px прокрутки!) -->
       <div class="result-panel" id="tab-mindmap">
-        <div class="mindmap-toolbar no-print">
-          <div>
-            <h3>Mind Map</h3>
-            <p>Перетаскивайте схему, масштабируйте или нажмите на узел для подробностей</p>
-          </div>
-          <div class="mindmap-actions">
-            <button type="button" class="btn-outline-sm" id="btnZoomOut">−</button>
-            <button type="button" class="btn-outline-sm" id="btnZoomReset">100%</button>
-            <button type="button" class="btn-outline-sm" id="btnZoomIn">+</button>
-            <button type="button" class="btn-outline-sm" id="btnDownloadSvg">SVG</button>
-            <button type="button" class="btn-primary-pill btn-sm-pill" id="btnDownloadPng">PNG</button>
-          </div>
-        </div>
         <div class="mindmap-stage-full" id="mindmapStageFull">
           <div class="mindmap-svg-container" id="mindmapContainer"></div>
+
+          <div class="mm-hud mm-hud-hint no-print">Перетаскивайте · Колесо — зум · Клик — детали</div>
+
+          <div class="mm-hud mm-hud-export no-print">
+            <button type="button" class="mm-hud-btn" id="btnDownloadSvg">SVG</button>
+            <span class="mm-hud-sep" aria-hidden="true"></span>
+            <button type="button" class="mm-hud-btn mm-hud-btn-primary" id="btnDownloadPng">PNG</button>
+          </div>
+
+          <div class="mm-hud mm-hud-zoom no-print" role="group" aria-label="Масштаб схемы">
+            <button type="button" class="mm-hud-icon" id="btnZoomOut" aria-label="Уменьшить">−</button>
+            <button type="button" class="mm-hud-pct mono-num" id="btnZoomReset" title="Сбросить масштаб 100%">100%</button>
+            <button type="button" class="mm-hud-icon" id="btnZoomIn" aria-label="Увеличить">+</button>
+            <span class="mm-hud-sep" aria-hidden="true"></span>
+            <button type="button" class="mm-hud-btn" id="btnZoomFit" title="Поместить по центру">Fit</button>
+          </div>
+
           <div class="mindmap-floating-card hidden" id="mindmapFloatingCard" role="dialog" aria-label="Подробности узла">
             <button type="button" class="btn-close-sm mm-float-close" id="btnCloseMmCard" aria-label="Закрыть">✕</button>
             <div id="mindmapFloatingBody"></div>
@@ -432,36 +437,53 @@
         </div>
       </div>
 
-      <!-- ВКЛАДКА 4: ТЕСТ -->
+      <!-- ВКЛАДКА 4: ТЕСТ (3-зонная 1-экранная карточка: По одному + Весь список, 0px внешнего скролла!) -->
       <div class="result-panel" id="tab-quiz">
-        <div class="quiz-header">
-          <div>
-            <h3>Тест по материалу (<span id="quizCountBadge">0</span> вопросов)</h3>
-            <p>Выберите ответы и нажмите «Проверить ответы» — разбор появится сразу на месте.</p>
-          </div>
-          <div class="quiz-score-box" id="quizScoreBox">Ожидает проверки</div>
-        </div>
-
-        <div class="quiz-list" id="quizList"></div>
-
-        <div class="quiz-footer no-print">
-          <button type="button" class="btn-primary-pill btn-lg-pill" id="btnCheckQuiz">Проверить ответы</button>
-          <button type="button" class="btn-outline-pill" id="btnResetQuiz">Пройти заново</button>
-        </div>
-
-        <div class="quiz-result-inline hidden" id="quizResultInline" aria-live="polite">
-          <div class="quiz-result-top">
-            <div>
-              <span class="step-badge">РЕЗУЛЬТАТ ТЕСТА</span>
-              <h3 id="quizInlineTitle">Результат: 0 из 0</h3>
-              <p id="quizInlineSub">Все пояснения открыты прямо в карточках вопросов выше.</p>
+        <div class="quiz-shell">
+          <div class="quiz-pinned-header no-print">
+            <div class="quiz-nav-pills" id="quizNavPills" role="navigation" aria-label="Навигация по вопросам"></div>
+            <div class="quiz-header-right">
+              <div class="quiz-mode-switch" role="group" aria-label="Режим отображения теста">
+                <button type="button" class="btn-quiz-mode active" data-quiz-mode="focus">По одному</button>
+                <button type="button" class="btn-quiz-mode" data-quiz-mode="list">Весь список</button>
+              </div>
+              <div class="quiz-score-box mono-num" id="quizScoreBox">0 / 0</div>
             </div>
-            <div class="quiz-result-pct mono-num" id="quizInlinePct">0%</div>
+            <div class="quiz-progress-hairline" id="quizProgressLine" style="width: 0%"></div>
           </div>
-          <div class="quiz-result-bar-track"><div class="quiz-result-bar-fill" id="quizInlineBar"></div></div>
-          <div class="quiz-result-actions no-print">
-            <button type="button" class="btn-outline-sm hidden" id="btnQuizFilterErrors">Показать только ошибки</button>
-            <button type="button" class="btn-outline-sm" id="btnQuizScrollTop">К первому вопросу</button>
+
+          <div class="quiz-body-pane" id="quizBodyPane" data-quiz-mode="focus">
+            <div class="quiz-focus-wrap" id="quizFocusWrap"></div>
+            <div class="quiz-list hidden" id="quizList"></div>
+            <div class="quiz-result-inline hidden" id="quizResultInline" aria-live="polite">
+              <div class="quiz-result-top">
+                <div>
+                  <span class="step-badge">РЕЗУЛЬТАТ ТЕСТА</span>
+                  <h3 id="quizInlineTitle">Результат: 0 из 0</h3>
+                  <p id="quizInlineSub">Все пояснения открыты прямо в карточках вопросов.</p>
+                </div>
+                <div class="quiz-result-pct mono-num" id="quizInlinePct">0%</div>
+              </div>
+              <div class="quiz-result-bar-track"><div class="quiz-result-bar-fill" id="quizInlineBar"></div></div>
+              <div class="quiz-result-actions no-print">
+                <button type="button" class="btn-outline-sm hidden" id="btnQuizReviewErrors">Повторить ошибки</button>
+                <button type="button" class="btn-outline-sm" id="btnQuizOpenListReview">Открыть весь разбор</button>
+                <button type="button" class="btn-primary-pill btn-sm-pill" id="btnQuizRestartSummary">Пройти заново</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="quiz-pinned-footer no-print" id="quizPinnedFooter">
+            <div class="quiz-footer-left" id="quizFooterLeft">
+              <button type="button" class="btn-outline-sm" id="btnQuizPrev">← Назад</button>
+              <button type="button" class="btn-ghost-pill" id="btnResetQuiz">Сбросить</button>
+              <button type="button" class="btn-outline-sm hidden" id="btnQuizFilterErrors">Только ошибки</button>
+            </div>
+            <span class="quiz-kbd-hint" id="quizKbdHint">Клавиши 1–4 · Enter</span>
+            <div class="quiz-footer-right" id="quizFooterRight">
+              <button type="button" class="btn-primary-pill" id="btnQuizPrimaryAction">Проверить ответ</button>
+              <button type="button" class="btn-primary-pill hidden" id="btnCheckQuiz">Проверить ответы</button>
+            </div>
           </div>
         </div>
       </div>
@@ -691,6 +713,8 @@
   </div>
 
   <script src="js/presets.js"></script>
+  <script src="js/prop-library.js"></script>
+  <script src="js/scene-compiler.js"></script>
   <script src="js/motion-engine.js"></script>
   <script src="js/app.js"></script>
 </body>
